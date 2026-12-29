@@ -486,6 +486,7 @@ class KdvApp(tk.Tk):
         if not mp:return tk.Label(c,text="Önce bir iade dosyası oluşturun.",bg="white").pack(pady=30)
         ttk.Button(bar,text="Klasör Seç ve Tara",command=lambda:self.import_folder(mp[var.get()])).pack(side="left",padx=8)
         ttk.Button(bar,text="Tek PDF / XML",command=lambda:self.import_files(mp[var.get()])).pack(side="left")
+        ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(mp[var.get()],"İndirilecek KDV")).pack(side="left",padx=6)
         self.import_log=tk.Text(c,height=22,wrap="word",font=("Consolas",9),bg="#fbfcfd",relief="flat")
         self.import_log.pack(fill="both",expand=True,padx=14,pady=(0,14))
         self.import_log.insert("end","Aktarım sonuçları burada listelenir.\nAynı ETTN veya aynı fatura kimliği tekrar kaydedilmez.\n")
@@ -534,6 +535,54 @@ class KdvApp(tk.Tk):
             self.import_log.see("end");self.update_idletasks()
         self.import_log.insert("end",f"\nİşlem tamamlandı. Yeni kayıt: {count}\n")
 
+    def import_invoice_workbook(self,case_id,list_type="İndirilecek KDV"):
+        if load_workbook is None:return messagebox.showerror("Eksik paket","Excel aktarımı için openpyxl kurulu değil.")
+        path=filedialog.askopenfilename(title="Mali müşavirden gelen fatura Excel listesini seçin",filetypes=[("Excel","*.xlsx *.xlsm")])
+        if not path:return
+        try:
+            wb=load_workbook(path,read_only=True,data_only=True);imported=0;skipped=0
+            aliases={
+                "invoice_no":["fatura no","fatura numarası","belge no","belge numarası"],
+                "invoice_date":["fatura tarihi","belge tarihi","tarih"],
+                "seller":["satıcı","satıcı ünvanı","firma","firma ünvanı","ünvan","unvan"],
+                "tax_id":["vkn","tckn","vkn/tckn","vergi kimlik no"],
+                "description":["açıklama","mal hizmet açıklaması","mal/hizmet"],
+                "base":["matrah","kdv matrahı","vergiye tabi tutar"],
+                "rate":["kdv oranı","oran","kdv %"],"vat":["kdv tutarı","hesaplanan kdv"],
+                "payable":["tutar","toplam","genel toplam","ödenecek tutar","ödenecek"]}
+            def norm(v):return clean_text(v).casefold().replace("ı","i")
+            with self.db.conn:
+                for ws in wb.worksheets:
+                    header=None;mapping={}
+                    for rn,vals in enumerate(ws.iter_rows(min_row=1,max_row=min(ws.max_row,15),values_only=True),1):
+                        labels=[norm(v) for v in vals];candidate={}
+                        for field,names in aliases.items():
+                            for idx,label in enumerate(labels):
+                                if label in [norm(n) for n in names]:candidate[field]=idx;break
+                        if "invoice_no" in candidate and ("invoice_date" in candidate or "payable" in candidate or "base" in candidate):
+                            header=rn;mapping=candidate;break
+                    if not header:continue
+                    for vals in ws.iter_rows(min_row=header+1,values_only=True):
+                        def get(field):
+                            idx=mapping.get(field);return vals[idx] if idx is not None and idx<len(vals) else ""
+                        no=clean_text(get("invoice_no"));dt=clean_text(get("invoice_date"))
+                        if not no and not dt and not any(clean_text(v) for v in vals):continue
+                        if not no:skipped+=1;continue
+                        base=float(money(get("base") or 0));rate=float(money(get("rate") or 0))
+                        vat=float(money(get("vat") or 0));pay=float(money(get("payable") or 0))
+                        seller=clean_text(get("seller"));taxid=normalize_tax_id(get("tax_id"));desc=clean_text(get("description"))
+                        cur=self.db.conn.execute("""INSERT INTO invoices(case_id,source_file,source_type,invoice_no,invoice_date,seller_name,seller_tax_id,description,taxable_amount,vat_rate,vat_amount,payable_total,created_at)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(case_id,str(Path(path).resolve()),"Excel-Liste",no,normalize_date(dt),seller,taxid,desc,base,rate,vat,pay,now_text()))
+                        row={"invoice_no":no,"invoice_date":normalize_date(dt),"seller":seller,"tax_id":taxid,"description":desc,
+                             "base":base,"rate":rate,"vat":vat,"payable":pay}
+                        self.db.conn.execute("INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at) VALUES(?,?,?,?,?)",
+                            (case_id,list_type,json.dumps(row,ensure_ascii=False),cur.lastrowid,now_text()))
+                        imported+=1
+            wb.close()
+            messagebox.showinfo("Excel aktarımı",f"Aktarılan: {imported}\nFatura numarası bulunmadığı için atlanan: {skipped}\nAçıklama, matrah veya KDV alanları boşsa kayıtlar yine alınır.")
+            if self.current_case_id==case_id and self.current_list_type==list_type:self.open_list(list_type,case_id)
+        except Exception as ex:messagebox.showerror("Excel aktarım hatası",str(ex))
+
     LIST_TYPES=["Satış Fatura Listesi","İndirilecek KDV","Yüklenilen KDV","İhraç Kayıtlı Satış Listesi","Gümrük Beyannameleri","Diğer İade Listeleri"]
     def show_lists(self):
         c=self.page("İade Listeleri","Önce iade dosyasını, ardından çalışacağınız listeyi seçin.")
@@ -558,29 +607,130 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Satırı Sil",command=self.delete_grid_row).pack(side="left",padx=5)
         ttk.Button(bar,text="Kaydet",command=self.save_current_grid,style="Accent.TButton").pack(side="left",padx=5)
         ttk.Button(bar,text="Excel Şablonu Yükle",command=self.load_template).pack(side="left",padx=5)
+        ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(self.current_case_id,self.current_list_type)).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel'e Aktar",command=self.export_list).pack(side="left",padx=5)
+        filterbar=tk.Frame(c,bg="white");filterbar.pack(fill="x",padx=14)
+        tk.Label(filterbar,text="Tabloda ara / filtrele:",bg="white").pack(side="left")
+        self.grid_filter=tk.StringVar()
+        filter_entry=ttk.Entry(filterbar,textvariable=self.grid_filter,width=45);filter_entry.pack(side="left",padx=6)
+        self.grid_filter.trace_add("write",lambda *_:self.filter_grid_rows())
+        ttk.Button(filterbar,text="Filtreyi Temizle",command=lambda:self.grid_filter.set("")).pack(side="left")
         columns=("id","invoice_no","invoice_date","seller","tax_id","description","base","rate","vat","payable","internal_note")
         headings=("Kayıt","Fatura No","Tarih","Satıcı","VKN/TCKN","Açıklama","Matrah","KDV %","KDV","Ödenecek","Karalama / Not")
         self.grid=self.tree(c,columns,headings,height=24)
         self.grid.bind("<Double-1>",self.edit_grid_cell)
-        self.grid_rows=[]
+        self.grid.bind("<Button-3>",self.show_invoice_context_menu)
+        for key in ("<Control-c>","<Control-C>"): self.grid.bind(key,self.copy_grid_selection)
+        for key in ("<Control-v>","<Control-V>"): self.grid.bind(key,self.paste_grid_clipboard)
+        for key in ("<Control-f>","<Control-F>"): self.grid.bind(key,lambda e:filter_entry.focus_set())
+        for key in ("<Control-s>","<Control-S>"): self.grid.bind(key,lambda e:self.save_current_grid())
+        self.grid.bind("<Delete>",self.clear_grid_cells)
+        self.grid_rows=[];self._grid_all_items=[]
         for r in self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,list_type)):
             d=json.loads(r["row_data"])
             vals=[r["id"]]+[d.get(k,"") for k in columns[1:-1]]+[r["internal_note"]]
-            self.grid.insert("","end",values=vals)
+            item=self.grid.insert("","end",values=vals);self._grid_all_items.append(item)
             self.grid_rows.append((r["id"],d,r["internal_note"]))
+        self._build_grid_totals(c)
         self.dirty=False
 
     def add_grid_row(self):
         vals=["YENİ","","","","","","","","","",""]
-        self.grid.insert("","end",values=vals);self.dirty=True
+        item=self.grid.insert("","end",values=vals);self._grid_all_items.append(item)
+        self.dirty=True;self.update_grid_totals()
+
+    def filter_grid_rows(self):
+        if not getattr(self,"grid",None): return
+        query=(self.grid_filter.get() or "").strip().casefold()
+        for item in getattr(self,"_grid_all_items",[]):
+            try:
+                vals=self.grid.item(item,"values")
+                match=not query or any(query in str(v).casefold() for v in vals)
+                if match:
+                    if not self.grid.exists(item): self.grid.reattach(item,"","end")
+                elif self.grid.exists(item): self.grid.detach(item)
+            except tk.TclError: pass
+        self.update_grid_totals()
+
+    def _grid_money(self,value):
+        try:return float(money(value))
+        except Exception:return 0.0
+
+    def _build_grid_totals(self,parent):
+        self.grid_totals=tk.Label(parent,text="",anchor="e",bg="#eef2f6",fg=COLORS["text"],padx=14,pady=9,font=("Segoe UI",9,"bold"))
+        self.grid_totals.pack(fill="x",side="bottom",padx=14,pady=(0,10));self.update_grid_totals()
+
+    def update_grid_totals(self):
+        if not hasattr(self,"grid_totals") or not self.grid_totals.winfo_exists():return
+        items=getattr(self,"_grid_all_items",[]);visible=set(self.grid.get_children()) if getattr(self,"grid",None) else set()
+        def total(seq,col):
+            return sum(self._grid_money(self.grid.item(i,"values")[col]) for i in seq)
+        all_base,all_vat,all_pay=total(items,6),total(items,8),total(items,9)
+        vis=[i for i in items if i in visible]
+        vis_base,vis_vat,vis_pay=total(vis,6),total(vis,8),total(vis,9)
+        self.grid_totals.config(text=(f"TÜM LİSTE • Matrah: {all_base:,.2f} TL | KDV: {all_vat:,.2f} TL | Genel: {all_pay:,.2f} TL     "
+            f"GÖRÜNEN • Matrah: {vis_base:,.2f} TL | KDV: {vis_vat:,.2f} TL | Genel: {vis_pay:,.2f} TL"))
+
+    def copy_grid_selection(self,event=None):
+        selected=self.grid.selection()
+        if selected:
+            text="\n".join("\t".join(str(v) for v in self.grid.item(i,"values")[1:]) for i in selected)
+            self.clipboard_clear();self.clipboard_append(text)
+        return "break"
+
+    def paste_grid_clipboard(self,event=None):
+        try:raw=self.clipboard_get()
+        except tk.TclError:return "break"
+        selected=self.grid.selection()
+        if not selected:return "break"
+        rows=[line.split("\t") for line in raw.replace("\r","").split("\n") if line]
+        items=getattr(self,"_grid_all_items",[]);start=items.index(selected[0]) if selected[0] in items else 0
+        try:col=max(1,int(self.grid.focus_get().identify_column(self.grid.winfo_pointerx()-self.grid.winfo_rootx())[1:])-1)
+        except Exception:col=1
+        for ri,row in enumerate(rows):
+            pos=start+ri
+            while pos>=len(items):self.add_grid_row();items=self._grid_all_items
+            vals=list(self.grid.item(items[pos],"values"))
+            for ci,value in enumerate(row):
+                if col+ci<=10:vals[col+ci]=value
+            self.grid.item(items[pos],values=vals)
+        self.dirty=True;self.update_grid_totals();return "break"
+
+    def clear_grid_cells(self,event=None):
+        for item in self.grid.selection():
+            vals=list(self.grid.item(item,"values"))
+            for col in range(1,11):vals[col]=""
+            self.grid.item(item,values=vals)
+        self.dirty=True;self.update_grid_totals();return "break"
+
+    def show_invoice_context_menu(self,event):
+        item=self.grid.identify_row(event.y)
+        if not item:return
+        self.grid.selection_set(item)
+        menu=tk.Menu(self,tearoff=0);menu.add_command(label="Faturayı Göster",command=lambda:self.open_linked_invoice(item))
+        menu.tk_popup(event.x_root,event.y_root)
+
+    def open_linked_invoice(self,item):
+        vals=self.grid.item(item,"values")
+        if not vals or not str(vals[0]).isdigit():return messagebox.showwarning("Fatura bağlantısı yok","Bu satır kayıtlı bir faturaya bağlı değil.")
+        rows=self.db.rows("SELECT i.source_file FROM list_rows l LEFT JOIN invoices i ON i.id=l.source_invoice_id WHERE l.id=? AND l.case_id=? AND l.list_type=?",
+            (int(vals[0]),self.current_case_id,self.current_list_type))
+        if not rows or not rows[0]["source_file"]:return messagebox.showwarning("Kaynak belge yok","Bu satırın bağlı olduğu orijinal PDF/XML bulunmuyor.")
+        path=Path(rows[0]["source_file"])
+        if not path.is_file():return messagebox.showwarning("Dosya bulunamadı",f"Kaynak dosya taşınmış veya silinmiş:\n{path}")
+        try:
+            if sys.platform.startswith("win"):os.startfile(str(path))
+            else:messagebox.showinfo("Kaynak dosya",str(path))
+        except Exception as ex:messagebox.showerror("Açma hatası",str(ex))
 
     def delete_grid_row(self):
         sel=self.grid.selection()
         if not sel:return
         if messagebox.askyesno("Satır sil","Seçili satır silinsin mi?"):
-            for item in sel:self.grid.delete(item)
-            self.dirty=True
+            for item in sel:
+                self.grid.delete(item)
+                if item in getattr(self,"_grid_all_items",[]):self._grid_all_items.remove(item)
+            self.dirty=True;self.update_grid_totals()
 
     def edit_grid_cell(self,event):
         item=self.grid.identify_row(event.y);col=self.grid.identify_column(event.x)
@@ -590,8 +740,10 @@ class KdvApp(tk.Tk):
         entry=tk.Entry(self.grid);entry.place(x=x,y=y,width=w,height=h);entry.insert(0,old);entry.focus()
         def commit(_=None):
             values=list(self.grid.item(item,"values"));values[idx]=entry.get()
-            self.grid.item(item,values=values);entry.destroy();self.dirty=True
+            self.grid.item(item,values=values);entry.destroy();self.dirty=True;self.update_grid_totals()
         entry.bind("<Return>",commit);entry.bind("<FocusOut>",commit);entry.bind("<Escape>",lambda e:entry.destroy())
+        entry.bind("<Tab>",lambda e:(commit(),"break"))
+        entry.bind("<Control-a>",lambda e:(entry.select_range(0,"end"),"break"))
 
     def save_current_grid(self):
         grid=getattr(self,"grid",None)
@@ -605,7 +757,7 @@ class KdvApp(tk.Tk):
             # One transaction: a failure rolls back every row change. Existing row IDs,
             # invoice links and review flags are retained instead of delete/reinsert.
             with self.db.conn:
-                for item in grid.get_children():
+                for item in getattr(self,"_grid_all_items",grid.get_children()):
                     vals=list(grid.item(item,"values"))
                     if not any(clean_text(v) for v in vals[1:]):
                         continue
@@ -640,6 +792,7 @@ class KdvApp(tk.Tk):
                         (self.current_case_id,self.current_list_type))
             self.dirty=False
             self.status.config(text="Liste kaydedildi  •  "+now_text())
+            self.update_grid_totals()
             return True
         except Exception as ex:
             messagebox.showerror("Kayıt hatası",f"Değişiklikler kaydedilemedi. Ekran açık bırakıldı.\n{ex}")

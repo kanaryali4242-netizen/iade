@@ -56,3 +56,5 @@ class TemplateEngineTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+# Regression coverage for user-defined Excel format mappings.

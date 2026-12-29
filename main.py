@@ -140,6 +140,8 @@ class Database:
         CREATE TABLE IF NOT EXISTS refund_definitions(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS refund_definition_codes(id INTEGER PRIMARY KEY,definition_id INTEGER NOT NULL REFERENCES refund_definitions(id) ON DELETE CASCADE,declaration_section TEXT NOT NULL,code TEXT NOT NULL,description TEXT NOT NULL,UNIQUE(definition_id,declaration_section,code));
         CREATE TABLE IF NOT EXISTS refund_definition_lists(id INTEGER PRIMARY KEY,definition_id INTEGER NOT NULL REFERENCES refund_definitions(id) ON DELETE CASCADE,list_name TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 1,UNIQUE(definition_id,list_name));
+        CREATE TABLE IF NOT EXISTS case_transactions(id INTEGER PRIMARY KEY,case_id INTEGER NOT NULL REFERENCES refund_cases(id) ON DELETE CASCADE,definition_id INTEGER REFERENCES refund_definitions(id),declaration_section TEXT NOT NULL,code TEXT NOT NULL,description TEXT NOT NULL,refund_method TEXT DEFAULT '',created_at TEXT NOT NULL,UNIQUE(case_id,declaration_section,code));
+        CREATE TABLE IF NOT EXISTS case_transaction_lists(id INTEGER PRIMARY KEY,transaction_id INTEGER NOT NULL REFERENCES case_transactions(id) ON DELETE CASCADE,list_name TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 1,UNIQUE(transaction_id,list_name));
         """)
         # Backward-compatible schema migration for databases created by earlier versions.
         columns={r["name"] for r in self.conn.execute("PRAGMA table_info(legal_rules)").fetchall()}
@@ -520,13 +522,16 @@ class KdvApp(tk.Tk):
         c=self.page("İade Dosyası Çalışma Alanı",f"Dosya no: {self.current_case_id}")
         if c is None:return
         r=self.db.rows("SELECT c.*,t.name taxpayer FROM refund_cases c JOIN taxpayers t ON t.id=c.taxpayer_id WHERE c.id=?",(self.current_case_id,))[0]
-        tk.Label(c,text=f'{r["taxpayer"]}  •  {r["refund_type"]}  •  {r["period_start"]} / {r["period_end"]}',
-                 bg="white",fg=COLORS["text"],font=("Segoe UI",12,"bold")).pack(anchor="w",padx=18,pady=16)
-        for label,cmd in [("Faturaları Gör",self.show_import),("İndirilecek KDV",lambda:self.open_list("İndirilecek KDV")),
-                          ("Yüklenilen KDV",lambda:self.open_list("Yüklenilen KDV")),
-                          ("Satış Fatura Listesi",lambda:self.open_list("Satış Fatura Listesi")),
-                          ("Karşıt İncelemeler",self.show_counterparties),("Kontroller",self.show_controls)]:
-            ttk.Button(c,text=label,command=cmd).pack(anchor="w",padx=18,pady=5)
+        tk.Label(c,text=f'{r["taxpayer"]}  •  {r["period_start"]} / {r["period_end"]}',bg="white",fg=COLORS["text"],font=("Segoe UI",12,"bold")).pack(anchor="w",padx=12,pady=10)
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=12,pady=8)
+        ttk.Button(bar,text="＋ İade İşlem Türü Ekle",command=self.add_case_transaction,style="Accent.TButton").pack(side="left")
+        ttk.Button(bar,text="Seçili İşlemin Listeleri",command=lambda:self.open_transaction_lists(tv)).pack(side="left",padx=6)
+        tv=self.tree(c,("id","section","code","description","method"),("ID","Beyanname Bölümü","Kod","İşlem Açıklaması","İade Talep Şekli"),height=18)
+        for tr in self.db.rows("SELECT * FROM case_transactions WHERE case_id=? ORDER BY id",(self.current_case_id,)):
+            tv.insert("","end",values=(tr["id"],tr["declaration_section"],tr["code"],tr["description"],tr["refund_method"]))
+        if not tv.get_children():tk.Label(c,text="Bu dosyaya henüz işlem türü eklenmedi. Aynı döneme birden fazla işlem kodu ekleyebilirsin.",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=14,pady=8)
+        foot=tk.Frame(c,bg="white");foot.pack(fill="x",padx=12,pady=8)
+        for label,cmd in [("Faturaları Gör",self.show_import),("Karşıt İncelemeler",self.show_counterparties),("Kontroller",self.show_controls)]:ttk.Button(foot,text=label,command=cmd).pack(side="left",padx=4)
 
     def show_refund_definitions(self):
         c=self.page("İade Tanımlamaları","İade türlerini, beyanname bölümlerini/kodlarını ve bağlı listeleri buradan yönet.")
@@ -585,6 +590,59 @@ class KdvApp(tk.Tk):
                 win.destroy();self.show_refund_definitions()
             except Exception as ex:messagebox.showerror("Kayıt hatası",str(ex),parent=win)
         ttk.Button(win,text="Tanımı Kaydet",command=save,style="Accent.TButton").pack(pady=10)
+
+    def add_case_transaction(self):
+        defs=self.db.rows("SELECT id,name FROM refund_definitions ORDER BY name")
+        if not defs:return messagebox.showinfo("Tanım yok","Önce İade Tanımlamaları bölümünden tanım ekleyin.")
+        win=tk.Toplevel(self);win.title("Dosyaya İade İşlem Türü Ekle");win.geometry("620x470");win.transient(self);win.grab_set()
+        dm={x["name"]:x["id"] for x in defs};dv=tk.StringVar(value=list(dm)[0])
+        tk.Label(win,text="İade türü").pack(anchor="w",padx=16,pady=(12,2))
+        ttk.Combobox(win,textvariable=dv,values=list(dm),state="readonly").pack(fill="x",padx=16)
+        cv=ttk.Combobox(win,state="readonly");tk.Label(win,text="Beyanname bölümü ve kod").pack(anchor="w",padx=16,pady=(10,2));cv.pack(fill="x",padx=16)
+        mv=tk.StringVar(value="Mahsuben");tk.Label(win,text="İade talep şekli").pack(anchor="w",padx=16,pady=(10,2))
+        ttk.Combobox(win,textvariable=mv,values=["Mahsuben","Nakden","Kısmen Mahsuben / Kısmen Nakden","Tecil-Terkin","Belirlenmedi"],state="readonly").pack(fill="x",padx=16)
+        lb=tk.Listbox(win,selectmode="multiple",height=9,exportselection=False);tk.Label(win,text="Bu işlem için bağlı listeler").pack(anchor="w",padx=16,pady=(10,2));lb.pack(fill="both",expand=True,padx=16)
+        codes=[]
+        def refresh(*_):
+            did=dm[dv.get()];codes[:]=self.db.rows("SELECT * FROM refund_definition_codes WHERE definition_id=?",(did,))
+            cv["values"]=[f'{x["declaration_section"]} | {x["code"]} | {x["description"]}' for x in codes]
+            if codes:cv.current(0)
+            lb.delete(0,"end")
+            for x in self.db.rows("SELECT list_name,required FROM refund_definition_lists WHERE definition_id=?",(did,)):
+                lb.insert("end",x["list_name"]+(" [zorunlu]" if x["required"] else " [opsiyonel]"))
+                if x["required"]:lb.selection_set("end")
+        dv.trace_add("write",refresh);refresh()
+        def save():
+            ix=cv.current()
+            if ix<0 or not lb.curselection():return messagebox.showwarning("Eksik seçim","Kod ve en az bir liste seçin.",parent=win)
+            tr=codes[ix];did=dm[dv.get()]
+            try:
+                with self.db.conn:
+                    cur=self.db.conn.execute("INSERT INTO case_transactions(case_id,definition_id,declaration_section,code,description,refund_method,created_at) VALUES(?,?,?,?,?,?,?)",(self.current_case_id,did,tr["declaration_section"],tr["code"],tr["description"],mv.get(),now_text()))
+                    avail=self.db.conn.execute("SELECT list_name,required FROM refund_definition_lists WHERE definition_id=?",(did,)).fetchall()
+                    for i in lb.curselection():
+                        nm=lb.get(i).rsplit(" [",1)[0];req=next((x["required"] for x in avail if x["list_name"]==nm),1)
+                        self.db.conn.execute("INSERT INTO case_transaction_lists(transaction_id,list_name,required) VALUES(?,?,?)",(cur.lastrowid,nm,req))
+                win.destroy();self.show_case_workspace()
+            except sqlite3.IntegrityError:messagebox.showwarning("Tekrar kayıt","Bu kod bu dosyada zaten ekli.",parent=win)
+            except Exception as ex:messagebox.showerror("Kayıt hatası",str(ex),parent=win)
+        ttk.Button(win,text="Dosyaya Ekle",command=save,style="Accent.TButton").pack(pady=10)
+
+    def open_transaction_lists(self,tv):
+        sel=tv.selection()
+        if not sel:return messagebox.showinfo("İşlem seçin","Önce işlem türü seçin.")
+        v=tv.item(sel[0],"values");tid=int(v[0]);code=str(v[2])
+        rows=self.db.rows("SELECT list_name,required FROM case_transaction_lists WHERE transaction_id=?",(tid,))
+        if not rows:return messagebox.showinfo("Liste yok","Bu işleme bağlı liste tanımı yok.")
+        win=tk.Toplevel(self);win.title(f"{code} Kodlu İşlem Listeleri");win.geometry("600x400")
+        lv=ttk.Treeview(win,columns=("name","req"),show="headings",height=12);lv.heading("name",text="Liste");lv.heading("req",text="Zorunluluk");lv.column("name",width=430);lv.pack(fill="both",expand=True,padx=12,pady=12)
+        for x in rows:lv.insert("","end",values=(x["list_name"],"Zorunlu" if x["required"] else "İsteğe bağlı"))
+        def op():
+            chosen=lv.selection()
+            if not chosen:return messagebox.showinfo("Liste seçin","Açmak için bir liste seçin.",parent=win)
+            nm=lv.item(chosen[0],"values")[0];self.current_transaction_id=tid;self.current_transaction_code=code
+            win.destroy();self.open_list(f"{code} · {nm}",self.current_case_id)
+        ttk.Button(win,text="Seçili Listeyi Aç",command=op,style="Accent.TButton").pack(pady=10)
 
     def case_selector(self,parent):
         cases=self.db.rows("""SELECT c.id,t.name||' | '||c.title label FROM refund_cases c JOIN taxpayers t ON t.id=c.taxpayer_id ORDER BY c.id DESC""")

@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import tkinter as tk
 
 # Shared business-rule services used by the desktop application.
-from core.invoice_engine import normalize_invoice, find_duplicates, validate_invoice
+from core.invoice_engine import normalize_invoice, find_duplicates, validate_invoice, money, normalize_date
 from core.legal_engine import Rule as LegalRule, evaluate_rule
 from core.template_engine import inspect_template, suggest_mapping, populate_template
 from core.counterpart_engine import CounterpartService
@@ -571,8 +571,13 @@ class KdvApp(tk.Tk):
                         base=float(money(get("base") or 0));rate=float(money(get("rate") or 0))
                         vat=float(money(get("vat") or 0));pay=float(money(get("payable") or 0))
                         seller=clean_text(get("seller"));taxid=normalize_tax_id(get("tax_id"));desc=clean_text(get("description"))
+                        duplicate=self.db.conn.execute("SELECT id FROM invoices WHERE case_id=? AND invoice_no=? AND invoice_date=? AND seller_tax_id=? LIMIT 1",
+                            (case_id,no,normalize_date(dt),taxid)).fetchone()
+                        if duplicate:
+                            skipped+=1
+                            continue
                         cur=self.db.conn.execute("""INSERT INTO invoices(case_id,source_file,source_type,invoice_no,invoice_date,seller_name,seller_tax_id,description,taxable_amount,vat_rate,vat_amount,payable_total,created_at)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(case_id,str(Path(path).resolve()),"Excel-Liste",no,normalize_date(dt),seller,taxid,desc,base,rate,vat,pay,now_text()))
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(case_id,"","Excel-Liste",no,normalize_date(dt),seller,taxid,desc,base,rate,vat,pay,now_text()))
                         row={"invoice_no":no,"invoice_date":normalize_date(dt),"seller":seller,"tax_id":taxid,"description":desc,
                              "base":base,"rate":rate,"vat":vat,"payable":pay}
                         self.db.conn.execute("INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at) VALUES(?,?,?,?,?)",
@@ -619,7 +624,7 @@ class KdvApp(tk.Tk):
         headings=("Kayıt","Fatura No","Tarih","Satıcı","VKN/TCKN","Açıklama","Matrah","KDV %","KDV","Ödenecek","Karalama / Not")
         self.grid=self.tree(c,columns,headings,height=24)
         self.grid.bind("<Double-1>",self.edit_grid_cell)
-        self.grid.bind("<Button-3>",self.show_invoice_context_menu)
+        if list_type=="Yüklenilen KDV": self.grid.bind("<Button-3>",self.show_invoice_context_menu)
         for key in ("<Control-c>","<Control-C>"): self.grid.bind(key,self.copy_grid_selection)
         for key in ("<Control-v>","<Control-V>"): self.grid.bind(key,self.paste_grid_clipboard)
         for key in ("<Control-f>","<Control-F>"): self.grid.bind(key,lambda e:filter_entry.focus_set())

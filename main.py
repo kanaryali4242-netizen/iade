@@ -147,20 +147,22 @@ class Database:
         columns={r["name"] for r in self.conn.execute("PRAGMA table_info(legal_rules)").fetchall()}
         if "conditions_json" not in columns:
             self.conn.execute("ALTER TABLE legal_rules ADD COLUMN conditions_json TEXT NOT NULL DEFAULT '{}'")
-        for nm in ("İhraç Kayıtlı Teslim","İmalatçıların Mal İhracatları"):
-            self.conn.execute("INSERT OR IGNORE INTO refund_definitions(name,created_at,updated_at) VALUES(?,?,?)",(nm,now_text(),now_text()))
-        for nm,sec,code,desc in [
-            ("İhraç Kayıtlı Teslim","İhraç Kaydıyla Teslimlere İlişkin Bildirim","701","İhraç kayıtlı teslim"),
-            ("İmalatçıların Mal İhracatları","Tam İstisna","338","İmalatçıların Mal İhracatları")]:
-            did=self.conn.execute("SELECT id FROM refund_definitions WHERE name=?",(nm,)).fetchone()[0]
-            self.conn.execute("INSERT OR IGNORE INTO refund_definition_codes(definition_id,declaration_section,code,description) VALUES(?,?,?,?)",(did,sec,code,desc))
-        for nm,ln in [
-            ("İhraç Kayıtlı Teslim","İndirilecek KDV Listesi"),
-            ("İhraç Kayıtlı Teslim","İhraç Kayıtlı Satış Fatura Listesi"),
-            ("İmalatçıların Mal İhracatları","İndirilecek KDV Listesi"),
-            ("İmalatçıların Mal İhracatları","301 ve 338 Beyanname Kodundan İşlem Türüne Yönelik Satış Faturaları Listesi")]:
-            did=self.conn.execute("SELECT id FROM refund_definitions WHERE name=?",(nm,)).fetchone()[0]
-            self.conn.execute("INSERT OR IGNORE INTO refund_definition_lists(definition_id,list_name,required) VALUES(?,?,1)",(did,ln))
+        if self.conn.execute("SELECT COUNT(*) FROM refund_definitions").fetchone()[0] == 0:
+            for nm in ("İhraç Kayıtlı Teslim","İmalatçıların Mal İhracatları"):
+                self.conn.execute("INSERT OR IGNORE INTO refund_definitions(name,created_at,updated_at) VALUES(?,?,?)",(nm,now_text(),now_text()))
+            for nm,sec,code,desc in [
+                ("İhraç Kayıtlı Teslim","İhraç Kaydıyla Teslimlere İlişkin Bildirim","701","İhraç kayıtlı teslim"),
+                ("İmalatçıların Mal İhracatları","Tam İstisna","338","İmalatçıların Mal İhracatları")]:
+                did=self.conn.execute("SELECT id FROM refund_definitions WHERE name=?",(nm,)).fetchone()[0]
+                self.conn.execute("INSERT OR IGNORE INTO refund_definition_codes(definition_id,declaration_section,code,description) VALUES(?,?,?,?)",(did,sec,code,desc))
+            for nm,ln in [
+                ("İhraç Kayıtlı Teslim","İndirilecek KDV Listesi"),
+                ("İhraç Kayıtlı Teslim","İhraç Kayıtlı Satış Fatura Listesi"),
+                ("İmalatçıların Mal İhracatları","İndirilecek KDV Listesi"),
+                ("İmalatçıların Mal İhracatları","301 ve 338 Beyanname Kodundan İşlem Türüne Yönelik Satış Faturaları Listesi")]:
+                did=self.conn.execute("SELECT id FROM refund_definitions WHERE name=?",(nm,)).fetchone()[0]
+                self.conn.execute("INSERT OR IGNORE INTO refund_definition_lists(definition_id,list_name,required) VALUES(?,?,1)",(did,ln))
+    
         self.conn.commit()
 
     def execute(self, sql, params=()):

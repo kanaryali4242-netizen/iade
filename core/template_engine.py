@@ -1,52 +1,134 @@
-"""Excel şablonunu inceleme, eşleştirme ve kaynak biçimini koruyarak doldurma."""
+"""Excel format kütüphanesi: inceleme, alan eşleştirme ve biçimi koruyarak dışa aktarma."""
 from pathlib import Path
+import re
+import unicodedata
+
 from openpyxl import load_workbook
+from openpyxl.cell.cell import MergedCell
 
 
-def inspect_template(path):
-    wb=load_workbook(path, read_only=True, data_only=False)
-    result=[]
-    for ws in wb.worksheets:
-        headers=[]
-        for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 10), values_only=True):
-            vals=[str(v).strip() if v is not None else "" for v in row]
-            if any(vals): headers=vals; break
-        result.append({"sheet":ws.title,"max_row":ws.max_row,"max_column":ws.max_column,"headers":headers})
-    wb.close()
+FIELD_LABELS = {
+    "invoice_no": "Fatura / Belge No",
+    "invoice_date": "Fatura Tarihi",
+    "seller": "Satıcı Ünvanı",
+    "tax_id": "Satıcı VKN/TCKN",
+    "description": "Mal / Hizmet Açıklaması",
+    "base": "Matrah",
+    "rate": "KDV Oranı",
+    "vat": "KDV Tutarı",
+    "payable": "Ödenecek / Genel Toplam",
+}
+
+ALIASES = {
+    "invoice_no": ["fatura no", "fatura numarasi", "belge no", "belge numarasi", "sira no", "evrak no"],
+    "invoice_date": ["fatura tarihi", "belge tarihi", "duzenlenme tarihi", "tarih"],
+    "seller": ["satici unvani", "satici adi", "satici", "firma unvani", "firma adi", "unvan", "adi soyadi"],
+    "tax_id": ["satici vkn", "satici tckn", "vkn tckn", "vkn/tckn", "vergi kimlik no", "tc kimlik no", "vergi no"],
+    "description": ["mal hizmet", "mal veya hizmet", "aciklama", "mal hizmet cinsi", "urun adi", "hizmet adi"],
+    "base": ["matrah", "kdv matrahi", "vergiye tabi tutar", "mal hizmet tutari", "tutar"],
+    "rate": ["kdv orani", "kdv %", "oran", "vergi orani"],
+    "vat": ["kdv tutari", "hesaplanan kdv", "indirilecek kdv", "kdv"],
+    "payable": ["odenecek tutar", "genel toplam", "toplam tutar", "vergi dahil toplam", "fatura tutari"],
+}
+
+
+def _normal(value):
+    value = unicodedata.normalize("NFKD", str(value or "").strip().lower())
+    value = "".join(ch for ch in value if not unicodedata.combining(ch))
+    value = value.replace("ı", "i")
+    return re.sub(r"[^a-z0-9]+", " ", value).strip()
+
+
+def inspect_template(path, scan_rows=25):
+    """Find a likely header row on every worksheet without changing the source."""
+    wb = load_workbook(path, read_only=True, data_only=False)
+    result = []
+    try:
+        for ws in wb.worksheets:
+            candidates = []
+            for row_no, row in enumerate(
+                ws.iter_rows(min_row=1, max_row=min(ws.max_row or 1, scan_rows), values_only=True), 1
+            ):
+                headers = [str(v).strip() if v is not None else "" for v in row]
+                filled = sum(bool(v) for v in headers)
+                if filled:
+                    candidates.append((filled, row_no, headers))
+            if candidates:
+                # Prefer the densest row; ties resolve to the earliest row.
+                _, header_row, headers = sorted(candidates, key=lambda item: (-item[0], item[1]))[0]
+            else:
+                header_row, headers = 1, []
+            result.append({
+                "sheet": ws.title,
+                "header_row": header_row,
+                "max_row": ws.max_row,
+                "max_column": ws.max_column,
+                "headers": headers,
+            })
+    finally:
+        wb.close()
     return result
 
 
-def suggest_mapping(headers, canonical_fields):
-    aliases={
-      "invoice_no":["fatura no","belge no","fatura numarası"],
-      "invoice_date":["fatura tarihi","belge tarihi","tarih"],
-      "seller_tax_id":["satıcı vkn","satıcı tckn","vkn/tckn","vergi kimlik no"],
-      "seller_name":["satıcı unvanı","satıcı adı","ünvan"],
-      "taxable_amount":["matrah","kdv matrahı","vergiye tabi tutar"],
-      "vat_rate":["kdv oranı","oran"], "vat_amount":["kdv tutarı","hesaplanan kdv"],
-      "payable_total":["ödenecek tutar","genel toplam","toplam"]}
-    out={}
-    for field in canonical_fields:
-        candidates=[field.lower(), *aliases.get(field, [])]
-        matches=[h for h in headers if h and h.strip().lower() in candidates]
-        if len(matches)==1: out[field]=headers.index(matches[0])+1
-    return out
+def suggest_mapping(headers, canonical_fields=None):
+    """Suggest only unambiguous exact/alias matches; user confirms the final mapping."""
+    fields = canonical_fields or list(FIELD_LABELS)
+    normalized_headers = [_normal(h) for h in headers]
+    result = {}
+    for field in fields:
+        aliases = [_normal(field), *[_normal(x) for x in ALIASES.get(field, [])]]
+        matches = [i + 1 for i, h in enumerate(normalized_headers) if h and h in aliases]
+        if len(matches) == 1:
+            result[field] = matches[0]
+    return result
+
+
+def validate_mapping(mapping, max_column):
+    clean = {}
+    used = {}
+    for field, column in mapping.items():
+        if field not in FIELD_LABELS or column in (None, "", 0, "0"):
+            continue
+        try:
+            column = int(column)
+        except (TypeError, ValueError):
+            raise ValueError(f"{FIELD_LABELS[field]} için sütun numarası geçersiz.")
+        if column < 1 or column > int(max_column):
+            raise ValueError(f"{FIELD_LABELS[field]} eşleştirmesi şablonun sütun sınırları dışında.")
+        if column in used:
+            raise ValueError(f"{FIELD_LABELS[field]} ve {FIELD_LABELS[used[column]]} aynı sütuna bağlanmış.")
+        used[column] = field
+        clean[field] = column
+    if not clean:
+        raise ValueError("En az bir alan eşleştirmesi yapılmalıdır.")
+    return clean
 
 
 def populate_template(source_path, output_path, sheet_name, mapping, records, start_row=2):
-    source=Path(source_path)
-    wb=load_workbook(source)
-    if sheet_name not in wb.sheetnames: raise ValueError(f"Sayfa bulunamadı: {sheet_name}")
-    ws=wb[sheet_name]
-    # Existing workbook, styles, formulas, widths, and unrelated sheets are retained.
-    for offset, record in enumerate(records):
-        row_no=start_row+offset
-        if row_no <= ws.max_row:
-            for col in range(1, ws.max_column+1):
-                old=ws.cell(row_no,col)
-                if old.has_style:
-                    ws.cell(row_no,col)._style=old._style
-        for field, col in mapping.items():
-            if field in record: ws.cell(row_no, int(col)).value=record[field]
-    wb.save(output_path)
+    """Preserve workbook sheets/styles and fill only explicitly mapped columns."""
+    source = Path(source_path)
+    keep_vba = source.suffix.lower() == ".xlsm"
+    wb = load_workbook(source, keep_vba=keep_vba)
+    try:
+        if sheet_name not in wb.sheetnames:
+            raise ValueError(f"Sayfa bulunamadı: {sheet_name}")
+        ws = wb[sheet_name]
+        mapping = validate_mapping(mapping, ws.max_column)
+        prototype_row = max(1, int(start_row))
+        for offset, record in enumerate(records):
+            row_no = int(start_row) + offset
+            if row_no > ws.max_row and prototype_row <= ws.max_row:
+                for col in range(1, ws.max_column + 1):
+                    src = ws.cell(prototype_row, col)
+                    dst = ws.cell(row_no, col)
+                    if not isinstance(src, MergedCell) and not isinstance(dst, MergedCell):
+                        if src.has_style:
+                            dst._style = src._style
+                        if src.number_format:
+                            dst.number_format = src.number_format
+            for field, col in mapping.items():
+                ws.cell(row_no, int(col)).value = record.get(field, "")
+        wb.save(output_path)
+    finally:
+        wb.close()
     return str(output_path)

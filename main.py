@@ -672,6 +672,7 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Satırı Sil",command=self.delete_grid_row).pack(side="left",padx=5)
         ttk.Button(bar,text="Kaydet",command=self.save_current_grid,style="Accent.TButton").pack(side="left",padx=5)
         ttk.Button(bar,text="Excel Şablonu Yükle",command=self.load_template).pack(side="left",padx=5)
+        ttk.Button(bar,text="Şablon Kütüphanesi",command=self.show_template_library).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(self.current_case_id,self.current_list_type)).pack(side="left",padx=5)
         if list_type=="Yüklenilen KDV":
             ttk.Button(bar,text="＋ İndirilecek KDV'den Seç",command=self.select_purchases_for_loaded).pack(side="left",padx=5)
@@ -944,45 +945,155 @@ class KdvApp(tk.Tk):
             messagebox.showerror("Kayıt hatası",f"Değişiklikler kaydedilemedi. Ekran açık bırakıldı.\n{ex}")
             return False
 
+    def _template_mapping_dialog(self, headers, suggested, parent=None):
+        win=tk.Toplevel(parent or self);win.title("Excel Alan Eşleştirmesi");win.geometry("760x610")
+        win.transient(parent or self);win.grab_set()
+        tk.Label(win,text="Resmî Excel sütunlarını programdaki alanlarla eşleştirin. Otomatik öneriler kontrol edilmelidir.",
+                 bg="white",fg=COLORS["text"],wraplength=700,justify="left").pack(fill="x",padx=18,pady=14)
+        body=tk.Frame(win,bg="white");body.pack(fill="both",expand=True,padx=18)
+        canvas=tk.Canvas(body,highlightthickness=0,bg="white");scroll=ttk.Scrollbar(body,orient="vertical",command=canvas.yview)
+        inner=tk.Frame(canvas,bg="white");inner.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0,0),window=inner,anchor="nw");canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left",fill="both",expand=True);scroll.pack(side="right",fill="y")
+        options=["— Eşleştirme yok —"]+[f"{i+1}: {h or '(boş başlık)'}" for i,h in enumerate(headers)]
+        variables={}
+        from core.template_engine import FIELD_LABELS, validate_mapping
+        for field,label in FIELD_LABELS.items():
+            tk.Label(inner,text=label,bg="white",anchor="w",width=28).grid(row=len(variables),column=0,sticky="w",padx=5,pady=7)
+            var=tk.StringVar()
+            col=suggested.get(field)
+            var.set(options[col] if col and col<len(options) else options[0])
+            ttk.Combobox(inner,textvariable=var,values=options,state="readonly",width=55).grid(row=len(variables),column=1,sticky="ew",padx=5,pady=7)
+            variables[field]=var
+        result={}
+        def accept():
+            raw={}
+            for field,var in variables.items():
+                value=var.get()
+                if value.startswith("—"):continue
+                try:raw[field]=int(value.split(":",1)[0])
+                except Exception:pass
+            try:result.update(validate_mapping(raw,len(headers)))
+            except Exception as ex:return messagebox.showerror("Eşleştirme hatası",str(ex),parent=win)
+            win.destroy()
+        ttk.Button(win,text="Eşleştirmeyi Kaydet",command=accept,style="Accent.TButton").pack(pady=14)
+        win.wait_window()
+        return result
+
     def load_template(self):
         if load_workbook is None:return messagebox.showerror("Eksik paket","openpyxl kurulu değil.")
-        path=filedialog.askopenfilename(filetypes=[("Excel","*.xlsx *.xlsm")])
+        path=filedialog.askopenfilename(title="Resmî Excel formatını seçin",filetypes=[("Excel","*.xlsx *.xlsm")])
         if not path:return
         try:
-            wb=load_workbook(path,read_only=True,data_only=False)
-            sheets=[]
-            for ws in wb.worksheets:
-                headers=[clean_text(c) for c in next(ws.iter_rows(min_row=1,max_row=1,values_only=True),())]
-                sheets.append((ws.title,headers))
-            wb.close()
-            if not sheets:return
-            sheet,headers=sheets[0]
-            if len(sheets)>1:
-                choice=simpledialog.askstring("Sayfa seçimi","Bulunan sayfalar:\n"+"\n".join(s[0] for s in sheets)+"\n\nKullanılacak sayfanın adını yazın:",initialvalue=sheet,parent=self)
-                if choice and choice in [s[0] for s in sheets]:sheet=choice;headers=dict(sheets)[sheet]
-            self.db.execute("INSERT INTO templates(name,list_type,file_path,sheet_name,headers_json,created_at) VALUES(?,?,?,?,?,?)",
-                (Path(path).name,self.current_list_type,path,sheet,json.dumps(headers,ensure_ascii=False),now_text()))
-            messagebox.showinfo("Şablon kaydedildi",f"Şablon yapısı kaydedildi.\nSayfa: {sheet}\nSütun sayısı: {len(headers)}\n\nAlan eşleştirmesi dışa aktarma öncesinde doğrulanmalıdır.")
-        except Exception as ex:messagebox.showerror("Şablon okunamadı",str(ex))
+            inspections=inspect_template(path)
+            if not inspections:return messagebox.showwarning("Şablon","Excel dosyasında sayfa bulunamadı.")
+            sheet_info=inspections[0]
+            if len(inspections)>1:
+                choices=[x["sheet"] for x in inspections]
+                choice=simpledialog.askstring("Sayfa seçimi","Bulunan sayfalar:\n"+"\n".join(choices)+"\n\nKullanılacak sayfanın adını yazın:",initialvalue=choices[0],parent=self)
+                if not choice:return
+                sheet_info=next((x for x in inspections if x["sheet"]==choice),None)
+                if sheet_info is None:return messagebox.showwarning("Sayfa","Girilen sayfa adı bulunamadı.")
+            if not sheet_info["headers"]:return messagebox.showwarning("Başlık bulunamadı","İlk 25 satırda sütun başlığı tespit edilemedi.")
+            from core.template_engine import suggest_mapping
+            suggested=suggest_mapping(sheet_info["headers"])
+            mapping=self._template_mapping_dialog(sheet_info["headers"],suggested)
+            if not mapping:return
+            template_dir=APP_DIR/"Formatlar";template_dir.mkdir(parents=True,exist_ok=True)
+            safe_name=re.sub(r"[^A-Za-z0-9._-]+","_",Path(path).stem)[:70] or "format"
+            local_path=template_dir/f"{safe_name}_{uuid.uuid4().hex[:8]}{Path(path).suffix.lower()}"
+            shutil.copy2(path,local_path)
+            list_type=self.current_list_type
+            name=Path(path).stem
+            self.db.execute("""INSERT INTO templates(name,list_type,file_path,sheet_name,headers_json,mapping_json,created_at)
+                VALUES(?,?,?,?,?,?,?)""",(name,list_type,str(local_path),sheet_info["sheet"],
+                json.dumps(sheet_info["headers"],ensure_ascii=False),
+                json.dumps({"header_row":sheet_info["header_row"],"mapping":mapping},ensure_ascii=False),now_text()))
+            tid=self.db.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (f"active_template:{list_type}",str(tid)))
+            messagebox.showinfo("Format tanımlandı",
+                f"Format yerel kütüphaneye kaydedildi.\nListe: {list_type}\nSayfa: {sheet_info['sheet']}\nBaşlık satırı: {sheet_info['header_row']}\nEşleştirilen alan: {len(mapping)}\n\nYeni resmî format geldiğinde eski sürümü silmeden tekrar ekleyebilirsiniz.")
+        except Exception as ex:messagebox.showerror("Format tanımlama hatası",str(ex))
+
+    def show_template_library(self):
+        win=tk.Toplevel(self);win.title("Liste Formatları Kütüphanesi");win.geometry("1050x560");win.transient(self)
+        top=tk.Frame(win,bg="white");top.pack(fill="x",padx=12,pady=12)
+        tk.Label(top,text=f"Liste: {self.current_list_type}",bg="white",font=("Segoe UI",10,"bold")).pack(side="left")
+        cols=("id","name","sheet","header","mapped","created","active")
+        tv=ttk.Treeview(win,columns=cols,show="headings",selectmode="browse")
+        for col,label,width in [("id","ID",55),("name","Format adı",250),("sheet","Sayfa",150),("header","Başlık satırı",100),
+                                ("mapped","Eşleştirme",110),("created","Eklenme tarihi",170),("active","Varsayılan",100)]:
+            tv.heading(col,text=label);tv.column(col,width=width,anchor="w")
+        tv.pack(fill="both",expand=True,padx=12,pady=4)
+        def refresh():
+            tv.delete(*tv.get_children())
+            active=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{self.current_list_type}",))
+            active_id=int(active[0]["value"]) if active else None
+            for r in self.db.rows("SELECT * FROM templates WHERE list_type=? ORDER BY id DESC",(self.current_list_type,)):
+                try:cfg=json.loads(r["mapping_json"] or "{}");mapping=cfg.get("mapping",cfg)
+                except Exception:cfg={};mapping={}
+                tv.insert("","end",values=(r["id"],r["name"],r["sheet_name"],cfg.get("header_row",1),
+                    len(mapping),r["created_at"],"Evet" if r["id"]==active_id else ""))
+        def selected():
+            sel=tv.selection()
+            if not sel:return None
+            return int(tv.item(sel[0],"values")[0])
+        def make_default():
+            tid=selected()
+            if tid is None:return messagebox.showinfo("Seçim","Önce bir format seçin.",parent=win)
+            self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (f"active_template:{self.current_list_type}",str(tid)))
+            refresh();messagebox.showinfo("Varsayılan format","Seçilen format bu liste için varsayılan yapıldı.",parent=win)
+        def edit_mapping():
+            tid=selected()
+            if tid is None:return messagebox.showinfo("Seçim","Önce bir format seçin.",parent=win)
+            row=self.db.rows("SELECT * FROM templates WHERE id=?",(tid,))[0]
+            headers=json.loads(row["headers_json"] or "[]")
+            try:cfg=json.loads(row["mapping_json"] or "{}")
+            except Exception:cfg={}
+            old=cfg.get("mapping",cfg);mapping=self._template_mapping_dialog(headers,old,win)
+            if not mapping:return
+            cfg={"header_row":cfg.get("header_row",1),"mapping":mapping}
+            self.db.execute("UPDATE templates SET mapping_json=? WHERE id=?",(json.dumps(cfg,ensure_ascii=False),tid))
+            refresh()
+        def open_source():
+            tid=selected()
+            if tid is None:return
+            row=self.db.rows("SELECT file_path FROM templates WHERE id=?",(tid,))[0]
+            p=Path(row["file_path"])
+            if not p.exists():return messagebox.showerror("Dosya bulunamadı","Format dosyası yerel kütüphanede bulunamadı.",parent=win)
+            try:os.startfile(str(p))
+            except Exception as ex:messagebox.showerror("Açılamadı",str(ex),parent=win)
+        buttons=tk.Frame(win,bg="white");buttons.pack(fill="x",padx=12,pady=12)
+        ttk.Button(buttons,text="Varsayılan Yap",command=make_default,style="Accent.TButton").pack(side="left")
+        ttk.Button(buttons,text="Alan Eşleştirmesini Düzenle",command=edit_mapping).pack(side="left",padx=6)
+        ttk.Button(buttons,text="Kaynak Excel'i Aç",command=open_source).pack(side="left",padx=6)
+        ttk.Button(buttons,text="Kapat",command=win.destroy).pack(side="right")
+        refresh()
 
     def export_list(self):
         if not self.save_current_grid():return
         if load_workbook is None:return messagebox.showerror("Eksik paket","openpyxl kurulu değil.")
         templates=self.db.rows("SELECT * FROM templates WHERE list_type=? ORDER BY id DESC",(self.current_list_type,))
-        if not templates:return messagebox.showinfo("Şablon gerekli","Önce ilgili resmî Excel şablonunu yükleyin.")
-        template=templates[0]
+        if not templates:return messagebox.showinfo("Format gerekli","Önce ilgili listenin resmî Excel formatını yükleyip alan eşleştirmesini tanımlayın.")
+        setting=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{self.current_list_type}",))
+        template_id=int(setting[0]["value"]) if setting else templates[0]["id"]
+        chosen=self.db.rows("SELECT * FROM templates WHERE id=? AND list_type=?",(template_id,self.current_list_type))
+        if not chosen:template=templates[0]
+        else:template=chosen[0]
+        if not Path(template["file_path"]).exists():
+            return messagebox.showerror("Format dosyası bulunamadı","Seçili formatın yerel dosyası bulunamadı. Format Kütüphanesi'nden yeni bir kopya ekleyin.")
         path=filedialog.asksaveasfilename(defaultextension=".xlsx",initialfile=f"{self.current_list_type}.xlsx",filetypes=[("Excel","*.xlsx")])
         if not path:return
         try:
-            wb=load_workbook(template["file_path"])
-            ws=wb[template["sheet_name"]]
-            headers=json.loads(template["headers_json"])
-            rows=self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,self.current_list_type))
-            # Safe default: only write to an empty area after the header; do not guess column mappings.
-            if rows:
-                messagebox.showwarning("Eşleştirme gerekli","Şablon sütunları henüz kullanıcı tarafından eşleştirilmedi. Yanlış sütuna veri yazmamak için aktarım durduruldu.\nŞablon kütüphanesinde eşleştirme tanımlandıktan sonra dışa aktarım açılacaktır.")
-                return
-            wb.save(path);messagebox.showinfo("Şablon kopyalandı","Şablon biçimi korundu. Veri eşleştirmesi yapılmadığı için satır aktarılmadı.")
+            cfg=json.loads(template["mapping_json"] or "{}")
+            mapping=cfg.get("mapping",cfg)
+            header_row=int(cfg.get("header_row",1))
+            rows=self.db.rows("SELECT row_data FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,self.current_list_type))
+            records=[json.loads(r["row_data"] or "{}") for r in rows]
+            populate_template(template["file_path"],path,template["sheet_name"],mapping,records,start_row=header_row+1)
+            messagebox.showinfo("Excel hazır",f"{len(records)} kayıt seçilen resmî formatta dışa aktarıldı.\nŞablonun sayfaları ve mevcut biçimlendirmesi korundu.\nİç notlar resmî çıktıya alınmadı.")
         except Exception as ex:messagebox.showerror("Dışa aktarma hatası",str(ex))
 
     def select_purchases_for_loaded(self):

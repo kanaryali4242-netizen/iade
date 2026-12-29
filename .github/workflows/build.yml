@@ -1,5 +1,5 @@
 
-name: KDV Iade Asistani - Windows Build
+name: KDV Iade Asistani - Windows Build and Syntax Check
 
 on:
   push:

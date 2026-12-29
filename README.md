@@ -1,40 +1,42 @@
 # KDV İADE ASİSTANI
 
-Windows 10/11 üzerinde çalışan, tek bilgisayara yönelik yerel masaüstü uygulaması başlangıç sürümü.
+Windows masaüstü uygulaması. Yerel SQLite veritabanı kullanır; mükellef verileri GitHub'a gönderilmez.
 
-## Bu pakette çalışan özellikler
-- Mükellef kaydı ve otomatik artan klasör numarası (01, 02, 03...).
-- Mükellef bazında ayrı arşiv klasörü.
-- İade dosyası oluşturma ve tarih aralığındaki aylar için ayrı klasörler üretme.
-- SQLite yerel veritabanı.
-- XML ve metin tabanlı PDF faturaları klasörden toplu içeri alma.
-- ETTN üzerinden aynı dosyada mükerrer kontrolü.
-- Fatura tablosunda hücreye çift tıklayarak düzenleme; satır ekleme ve arşivleme.
-- Uygulama içi `Karalama / Not` alanı (Excel çıktısına dahil edilmez).
-- Excel şablonu yükleyip sayfa/başlık satırı envanteri çıkarma.
-- Temel fatura Excel çıktısı.
-- Karşıt inceleme takip kaydı ve tarihli görüşme notu.
-- Kullanıcının seçtiği konuma manuel yedek alma.
+## Çalıştırma
 
-## Kurulum
-1. Bilgisayara Python 3.10 veya üzerini kurun. Kurulumda **Add Python to PATH** seçeneğini işaretleyin.
-2. Bu klasörü bilgisayarınıza çıkarın.
-3. Klasörün içinde Komut İstemi açıp şu komutu çalıştırın:
+- Windows 10/11
+- Python 3.11
+- `pip install -r requirements.txt`
+- `python main.py`
 
-```bat
-py -m pip install -r requirements.txt
-```
+GitHub Actions, Windows üzerinde PyInstaller ile uygulama klasörünü paketler.
 
-4. Uygulamayı başlatın:
+## Bu geliştirme dalındaki temel modüller
 
-```bat
-py main.py
-```
+- Mükellef kartları ve ayrı iade dosyaları
+- XML ve metin tabanlı PDF fatura içeri alma
+- Tekrarlı fatura kontrolü için ETTN / fatura kimliği indeksleri
+- İade listeleri için tablo tabanlı çalışma alanı
+- Excel şablonlarını tanıma ve yerel şablon envanteri
+- Karşıt inceleme kapsam durumu, firma bazlı takip ve kronolojik görüşme/evrak kayıtları
+- Kaynak, yürürlük aralığı ve doğrulama durumu bulunan mevzuat kural kütüphanesi
+- Temel veri kontrolleri, dosya özeti, manuel yedekleme ve geri yükleme
 
-## GitHub'a yükleme
-Bu ZIP içindeki `main.py`, `requirements.txt` ve `README.md` dosyalarını GitHub deposunun ana dizinine yükleyin. `data/` ve `KDV_IADE_ARSIVI/` çalışma sırasında otomatik oluşur; mükellef verilerini GitHub'a yüklemeyin.
+## Mevzuat güvenliği
 
-## Önemli kapsam notu
-Bu paket, proje için çalışan bir temel uygulamadır; bütün KDV iade mevzuatını veya her GİB/vergi dairesi Excel formatını otomatik ve hatasız uygulayan nihai ürün değildir. Şablon ekranı şu an çalışma kitabının sayfa ve başlıklarını kaydeder; resmî şablona kolon eşleştirme, hücre biçimlerini koruyarak otomatik doldurma, indirilecek KDV–yüklenilen KDV bağlantı motoru, değişiklik onay/izleme ekranları, OCR ile taranmış PDF okuma, mevzuat sürüm motoru ve tam kontrol/raporlama sonraki geliştirme ve gerçek şablonlarla test gerektirir. PDF içe aktarma metin tabanlı PDF'lerle sınırlıdır.
+Uygulama, mevzuat hükmü veya parasal sınır uydurmaz. Kural kayıtları resmî kaynak, yürürlük başlangıç/bitiş tarihi ve doğrulama bilgisiyle saklanır. Doğrulanmamış kayıtlar otomatik uygunluk kararı üretmez. Mevzuat kurallarının dosya verisine tam uygulanması, resmî kaynakların dönem bazında doğrulanması ve mesleki değerlendirme ayrıca tamamlanmalıdır.
 
-Uygulama yerel veri tutar. Gerçek mükellef verisiyle kullanmadan önce yedek alın ve örnek/anonim belgelerle test edin. Hukuki ve vergisel kontroller insan onayı gerektirir.
+**Bu geliştirme sürümü, tek başına mevzuata uygunluk garantisi, vergi dairesi kabulü veya YMM tasdik raporu üretmez.**
+
+## Bilinen geliştirme alanları
+
+- GİB / vergi dairesi Excel şablonları için kullanıcı onaylı sütun eşleştirme ve biçimi koruyarak gerçek veri aktarımı
+- Taranmış PDF için OCR
+- XML alanlarının farklı UBL-TR sürümleri ve belge tipleriyle kapsamlı eşleştirilmesi
+- İade türü ve dönem bazlı resmî mevzuat kurallarının doğrulanmış içerikle doldurulması
+- İndirilecek KDV ile Yüklenilen KDV arasında fatura bağlantısı ve değişiklik onayı
+- Daha kapsamlı kontrol, raporlama ve kullanıcı kabul testleri
+
+## Veri güvenliği
+
+Veritabanı varsayılan olarak `%LOCALAPPDATA%\\KDV_Iade_Asistani\\kdv_iade.db` konumundadır. Arşiv klasörü kullanıcı bilgisayarında oluşturulur. Kaynak kod deposuna mükellef/fatura verisi veya yerel veritabanı eklenmemelidir.

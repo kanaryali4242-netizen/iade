@@ -58,3 +58,5 @@ if __name__=="__main__":
     unittest.main()
 
 # Regression coverage for user-defined Excel format mappings.
+
+# CI now installs requirements before these workbook tests.

@@ -298,9 +298,11 @@ class KdvApp(tk.Tk):
                  bg=COLORS["navy"], fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="right", padx=22)
         self.body = tk.Frame(self, bg=COLORS["bg"])
         self.body.pack(fill="both", expand=True)
-        self.sidebar = tk.Frame(self.body, bg=COLORS["navy2"], width=235)
+        self.sidebar = tk.Frame(self.body, bg=COLORS["navy2"], width=62)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
+        self.sidebar.bind("<Enter>", lambda _e: self.sidebar.configure(width=235))
+        self.sidebar.bind("<Leave>", lambda _e: self.sidebar.configure(width=62))
         self.workspace = tk.Frame(self.body, bg=COLORS["bg"])
         self.workspace.pack(side="left", fill="both", expand=True)
         nav = [
@@ -321,7 +323,8 @@ class KdvApp(tk.Tk):
                           bg=COLORS["navy2"], fg="white", activebackground="#344b68",
                           activeforeground="white", relief="flat", padx=18, pady=13,
                           font=("Segoe UI", 9))
-            b.pack(fill="x", padx=7, pady=2)
+            b.pack(fill="x", padx=5, pady=2)
+            b.bind("<Enter>", lambda _e: self.sidebar.configure(width=235))
         self.status = tk.Label(self, text=f"Veritabanı: {DB_PATH}", anchor="w",
                                bg="#e8edf3", fg=COLORS["muted"], padx=12, pady=6,
                                font=("Segoe UI", 8))
@@ -482,8 +485,9 @@ class KdvApp(tk.Tk):
                                   ("Dönem bitişi (YYYY-AA-GG)","end",date.today().isoformat())]:
             tk.Label(win,text=label).pack(anchor="w",padx=18,pady=(10,2))
             if key=="type":
-                e=ttk.Combobox(win,values=["İndirimli Oran","İhracat","İhraç Kayıtlı Teslim","Tevkifat","Diğer"],state="readonly")
-                e.set(default)
+                defined=[x["name"] for x in self.db.rows("SELECT name FROM refund_definitions ORDER BY name")]
+                e=ttk.Combobox(win,values=["Çoklu İşlem"]+defined,state="readonly")
+                e.set("Çoklu İşlem")
             else:
                 e=tk.Entry(win);e.insert(0,default)
             e.pack(fill="x",padx=18);fields[key]=e

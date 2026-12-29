@@ -326,7 +326,7 @@ class KdvApp(tk.Tk):
 
     def tree(self, parent, columns, headings, height=16):
         wrap = tk.Frame(parent, bg="white"); wrap.pack(fill="both", expand=True, padx=14, pady=12)
-        tv = ttk.Treeview(wrap, columns=columns, show="headings", height=height)
+        tv = ttk.Treeview(wrap, columns=columns, show="headings", height=height, selectmode="extended")
         for col, head in zip(columns, headings):
             tv.heading(col, text=head); tv.column(col, width=150, minwidth=80, anchor="w")
         sy = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview)
@@ -677,8 +677,9 @@ class KdvApp(tk.Tk):
         all_base,all_vat,all_pay=total(items,6),total(items,8),total(items,9)
         vis=[i for i in items if i in visible]
         vis_base,vis_vat,vis_pay=total(vis,6),total(vis,8),total(vis,9)
-        self.grid_totals.config(text=(f"TÜM LİSTE • Matrah: {all_base:,.2f} TL | KDV: {all_vat:,.2f} TL | Genel: {all_pay:,.2f} TL     "
-            f"GÖRÜNEN • Matrah: {vis_base:,.2f} TL | KDV: {vis_vat:,.2f} TL | Genel: {vis_pay:,.2f} TL"))
+        def tr(v):return f"{v:,.2f}".replace(",","X").replace(".",",").replace("X",".")
+        self.grid_totals.config(text=(f"TÜM LİSTE • Matrah: {tr(all_base)} TL | KDV: {tr(all_vat)} TL | Genel: {tr(all_pay)} TL     "
+            f"GÖRÜNEN • Matrah: {tr(vis_base)} TL | KDV: {tr(vis_vat)} TL | Genel: {tr(vis_pay)} TL"))
 
     def _grid_snapshot(self):
         return [tuple(self.grid.item(i,"values")) for i in getattr(self,"_grid_all_items",[])]
@@ -800,19 +801,26 @@ class KdvApp(tk.Tk):
                     data={k:vals[i+1] for i,k in enumerate(keys)}
                     row_data=json.dumps(data,ensure_ascii=False)
                     row_id=str(vals[0]).strip()
+                    matches=self.db.conn.execute("""SELECT id FROM invoices
+                        WHERE case_id=? AND invoice_no=? AND invoice_date=?
+                        AND (?='' OR seller_tax_id=?) ORDER BY id""",
+                        (self.current_case_id,clean_text(data["invoice_no"]),normalize_date(data["invoice_date"]),
+                         normalize_tax_id(data["tax_id"]),normalize_tax_id(data["tax_id"]))).fetchall()
+                    source_invoice_id=matches[0]["id"] if len(matches)==1 else None
                     if row_id.isdigit():
                         rid=int(row_id)
                         cur=self.db.conn.execute(
-                            """UPDATE list_rows SET row_data=?,internal_note=?
+                            """UPDATE list_rows SET row_data=?,internal_note=?,
+                               source_invoice_id=COALESCE(source_invoice_id,?)
                                WHERE id=? AND case_id=? AND list_type=?""",
-                            (row_data,vals[10],rid,self.current_case_id,self.current_list_type))
+                            (row_data,vals[10],source_invoice_id,rid,self.current_case_id,self.current_list_type))
                         if cur.rowcount:
                             retained_ids.append(rid)
                             continue
                     cur=self.db.conn.execute(
-                        """INSERT INTO list_rows(case_id,list_type,row_data,internal_note,created_at)
-                           VALUES(?,?,?,?,?)""",
-                        (self.current_case_id,self.current_list_type,row_data,vals[10],now_text()))
+                        """INSERT INTO list_rows(case_id,list_type,row_data,internal_note,source_invoice_id,created_at)
+                           VALUES(?,?,?,?,?,?)""",
+                        (self.current_case_id,self.current_list_type,row_data,vals[10],source_invoice_id,now_text()))
                     new_id=cur.lastrowid
                     vals[0]=new_id
                     grid.item(item,values=vals)

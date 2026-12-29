@@ -185,9 +185,11 @@ class InvoiceImporter:
         customer_tax_id=val(customer_tax,"ID") if customer_tax is not None else ""
         supplier_name=val(first(supplier_party,"PartyName"),"Name") if first(supplier_party,"PartyName") is not None else val(first(supplier_party,"PartyLegalEntity"),"RegistrationName")
         customer_name=val(first(customer_party,"PartyName"),"Name") if first(customer_party,"PartyName") is not None else val(first(customer_party,"PartyLegalEntity"),"RegistrationName")
-        tax_exclusive=amount(root,"TaxExclusiveAmount")
-        vat_total=amount(root,"TaxAmount")
-        payable=amount(root,"PayableAmount")
+        monetary=first(root,"LegalMonetaryTotal") or root
+        tax_exclusive=amount(monetary,"TaxExclusiveAmount")
+        vat_total=amount(monetary,"TaxInclusiveAmount")-amount(monetary,"TaxExclusiveAmount")
+        payable=amount(monetary,"PayableAmount")
+        if vat_total<=0:vat_total=amount(root,"TaxAmount")
         lines=[]
         for line in (x for x in root.iter() if local(x)=="InvoiceLine"):
             desc=val(first(line,"Item"),"Name") if first(line,"Item") is not None else ""
@@ -521,24 +523,29 @@ class KdvApp(tk.Tk):
         tk.Label(bar,text="İade dosyası:",bg="white").pack(side="left")
         var,mp=self.case_selector(bar)
         if not mp:return tk.Label(c,text="Önce bir iade dosyası oluşturun.",bg="white").pack(pady=30)
-        ttk.Button(bar,text="Klasör Seç ve Tara",command=lambda:self.import_folder(mp[var.get()])).pack(side="left",padx=8)
-        ttk.Button(bar,text="Tek PDF / XML",command=lambda:self.import_files(mp[var.get()])).pack(side="left")
-        ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(mp[var.get()],"İndirilecek KDV")).pack(side="left",padx=6)
+        tk.Label(bar,text="Hedef liste:",bg="white").pack(side="left",padx=(12,3))
+        target=tk.StringVar(value="İndirilecek KDV")
+        ttk.Combobox(bar,textvariable=target,values=self.LIST_TYPES,state="readonly",width=28).pack(side="left")
+        ttk.Button(bar,text="Klasör Seç ve Tara",command=lambda:self.import_folder(mp[var.get()],target.get())).pack(side="left",padx=6)
+        ttk.Button(bar,text="Tek PDF / XML",command=lambda:self.import_files(mp[var.get()],target.get())).pack(side="left")
+        ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(mp[var.get()],target.get())).pack(side="left",padx=6)
         self.import_log=tk.Text(c,height=22,wrap="word",font=("Consolas",9),bg="#fbfcfd",relief="flat")
         self.import_log.pack(fill="both",expand=True,padx=14,pady=(0,14))
-        self.import_log.insert("end","Aktarım sonuçları burada listelenir.\nAynı ETTN veya aynı fatura kimliği tekrar kaydedilmez.\n")
+        self.import_log.insert("end","PDF / XML / Excel belgeleri tek merkezden seçilen listeye aktarılır.\n"
+            "Taranmış PDF için OCR bileşenleri gerekir; OCR bulunamazsa belge atlanmaz, hata günlüğüne açıklama yazılır.\n"
+            "Aynı ETTN veya aynı fatura kimliği tekrar kaydedilmez.\n")
 
-    def import_files(self,case_id):
+    def import_files(self,case_id,list_type="İndirilecek KDV"):
         paths=filedialog.askopenfilenames(title="Fatura dosyalarını seç",filetypes=[("Fatura dosyaları","*.xml *.pdf"),("Tümü","*.*")])
-        if paths:self.process_import(case_id,paths)
+        if paths:self.process_import(case_id,paths,list_type)
 
-    def import_folder(self,case_id):
+    def import_folder(self,case_id,list_type="İndirilecek KDV"):
         folder=filedialog.askdirectory(title="Faturaların bulunduğu klasörü seç")
         if folder:
             paths=list(Path(folder).rglob("*.xml"))+list(Path(folder).rglob("*.pdf"))
-            self.process_import(case_id,paths)
+            self.process_import(case_id,paths,list_type)
 
-    def process_import(self,case_id,paths):
+    def process_import(self,case_id,paths,list_type="İndirilecek KDV"):
         count=0
         case_rows=self.db.rows("SELECT period_start,period_end FROM refund_cases WHERE id=?",(case_id,))
         period_start,period_end=(case_rows[0]["period_start"],case_rows[0]["period_end"]) if case_rows else (None,None)
@@ -570,7 +577,7 @@ class KdvApp(tk.Tk):
                          "rate":normalized.get("vat_rate",0),"vat":normalized.get("vat_amount",0),
                          "payable":normalized.get("payable_total",0)}
                     self.db.conn.execute("""INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at)
-                        VALUES(?,?,?,?,?)""",(case_id,"İndirilecek KDV",json.dumps(row,ensure_ascii=False),invoice_id,now_text()))
+                        VALUES(?,?,?,?,?)""",(case_id,list_type,json.dumps(row,ensure_ascii=False),invoice_id,now_text()))
                 count+=1
                 suffix=(" — KONTROL: "+"; ".join(validation)) if validation else ""
                 self.import_log.insert("end",f"AKTARILDI: {Path(p).name}{suffix}\n")
@@ -1146,15 +1153,22 @@ class KdvApp(tk.Tk):
         tk.Label(win,text="Tarih (YYYY-AA-GG)").pack(anchor="w",padx=16,pady=(10,2))
         dt=tk.Entry(win);dt.insert(0,date.today().isoformat());dt.pack(fill="x",padx=16)
         tk.Label(win,text="Görüşme notu / açıklama").pack(anchor="w",padx=16,pady=(10,2))
-        note=tk.Text(win,height=7);note.pack(fill="both",expand=True,padx=16)
+        note=tk.Text(win,height=5);note.pack(fill="both",expand=True,padx=16)
+        tk.Label(win,text="Yeni takip durumu").pack(anchor="w",padx=16,pady=(8,2))
+        status=ttk.Combobox(win,values=["Bekliyor","Arandı/Ulaşılamadı","Görüşüldü","Evrak Bekleniyor","Evrak Alındı","Tamamlandı","Sonuçlandırılamadı","Eksik Bilgi","Açıklama Gerekli","Olumsuz Bulgu","Kapsam Dışı"],state="readonly")
+        status.set("Görüşüldü");status.pack(fill="x",padx=16)
+        doc=tk.StringVar()
+        def choose_doc():
+            p=filedialog.askopenfilename(title="Karşıt inceleme belgesi seç")
+            if p:doc.set(p);doc_label.config(text=p)
+        ttk.Button(win,text="Belge Ekle / Seç",command=choose_doc).pack(anchor="w",padx=16,pady=6)
+        doc_label=tk.Label(win,text="",anchor="w",wraplength=460);doc_label.pack(fill="x",padx=16)
         def save():
             try:date.fromisoformat(dt.get())
             except ValueError:return messagebox.showerror("Tarih","Tarihi YYYY-AA-GG girin.",parent=win)
-            self.db.execute("INSERT INTO counterpart_events(counterparty_id,event_date,event_type,note,created_at) VALUES(?,?,?,?,?)",
-                (rid,dt.get(),typ.get(),note.get("1.0","end").strip(),now_text()))
-            self.db.execute("UPDATE counterparties SET updated_at=? WHERE id=?",(now_text(),rid))
-            self.db.audit("counterparty",rid,"event", "",typ.get()+": "+note.get("1.0","end").strip())
-            win.destroy();messagebox.showinfo("Kaydedildi","Takip kaydı eklendi.")
+            try:CounterpartService(self.db).add_event(rid,dt.get(),typ.get(),note.get("1.0","end").strip(),doc.get(),status.get())
+            except Exception as ex:return messagebox.showerror("Kayıt hatası",str(ex),parent=win)
+            win.destroy();messagebox.showinfo("Kaydedildi","Faaliyet, belge yolu ve takip durumu kaydedildi.")
         ttk.Button(win,text="Kaydet",command=save,style="Accent.TButton").pack(pady=12)
 
     def show_rules(self):
@@ -1289,9 +1303,19 @@ class KdvApp(tk.Tk):
     def show_backup(self):
         c=self.page("Yedekleme / Geri Yükleme","Veritabanı yedeği kullanıcı tarafından başlatılır. Yedekleri güvenli bir konumda saklayın.")
         if c is None:return
-        ttk.Button(c,text="Şimdi Yedek Al",command=self.backup,style="Accent.TButton").pack(anchor="w",padx=20,pady=20)
-        ttk.Button(c,text="Yedekten Geri Yükle",command=self.restore).pack(anchor="w",padx=20,pady=5)
-        tk.Label(c,text=f"Veritabanı: {DB_PATH}",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=20,pady=15)
+        ttk.Button(c,text="Arşiv Ana Klasörünü Seç",command=self.choose_archive_root).pack(anchor="w",padx=20,pady=(18,6))
+        ttk.Button(c,text="Şimdi Yedek Al",command=self.backup,style="Accent.TButton").pack(anchor="w",padx=20,pady=6)
+        ttk.Button(c,text="Yedekten Geri Yükle",command=self.restore).pack(anchor="w",padx=20,pady=6)
+        setting=self.db.rows("SELECT value FROM app_settings WHERE key='archive_root'")
+        tk.Label(c,text=f"Arşiv kökü: {setting[0]['value'] if setting else APP_DIR/'Arsiv'}\nVeritabanı: {DB_PATH}",
+            bg="white",fg=COLORS["muted"],justify="left").pack(anchor="w",padx=20,pady=15)
+
+    def choose_archive_root(self):
+        path=filedialog.askdirectory(title="Mükellef ve iade dosyası arşiv ana klasörünü seçin")
+        if not path:return
+        Path(path).mkdir(parents=True,exist_ok=True)
+        self.db.execute("INSERT INTO app_settings(key,value) VALUES('archive_root',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(path,))
+        messagebox.showinfo("Arşiv klasörü",f"Yeni arşiv kökü kaydedildi:\n{path}")
 
     def backup(self):
         target=filedialog.asksaveasfilename(defaultextension=".db",initialdir=str(BACKUP_DIR),initialfile=f"kdv_iade_yedek_{datetime.now():%Y%m%d_%H%M%S}.db",filetypes=[("SQLite","*.db")])

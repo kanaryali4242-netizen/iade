@@ -512,19 +512,28 @@ class KdvApp(tk.Tk):
                 if not normalized.get("ettn") and not normalized.get("invoice_no"):
                     self.import_log.insert("end",f"İNCELEME GEREKİYOR: {p} — fatura numarası/ETTN okunamadı.\n");continue
                 validation=validate_invoice(normalized,period_start,period_end)
-                self.db.execute("""INSERT INTO invoices(
-                    case_id,source_file,source_type,ettn,invoice_no,invoice_date,seller_name,seller_tax_id,
-                    buyer_name,buyer_tax_id,description,quantity,unit,taxable_amount,vat_rate,vat_amount,
-                    payable_total,raw_data,created_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (case_id,normalized.get("source_file",""),normalized.get("source_type",""),
-                     normalized.get("ettn",""),normalized.get("invoice_no",""),normalized.get("invoice_date",""),
-                     normalized.get("seller_name",""),normalized.get("seller_tax_id",""),
-                     normalized.get("buyer_name",""),normalized.get("buyer_tax_id",""),
-                     normalized.get("description",""),normalized.get("quantity",""),normalized.get("unit",""),
-                     float(normalized.get("taxable_amount",0)),float(normalized.get("vat_rate",0)),
-                     float(normalized.get("vat_amount",0)),float(normalized.get("payable_total",0)),
-                     normalized.get("raw_data",""),now_text()))
+                with self.db.conn:
+                    cur=self.db.conn.execute("""INSERT INTO invoices(
+                        case_id,source_file,source_type,ettn,invoice_no,invoice_date,seller_name,seller_tax_id,
+                        buyer_name,buyer_tax_id,description,quantity,unit,taxable_amount,vat_rate,vat_amount,
+                        payable_total,raw_data,created_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (case_id,normalized.get("source_file",""),normalized.get("source_type",""),
+                         normalized.get("ettn",""),normalized.get("invoice_no",""),normalized.get("invoice_date",""),
+                         normalized.get("seller_name",""),normalized.get("seller_tax_id",""),
+                         normalized.get("buyer_name",""),normalized.get("buyer_tax_id",""),
+                         normalized.get("description",""),normalized.get("quantity",""),normalized.get("unit",""),
+                         float(normalized.get("taxable_amount",0)),float(normalized.get("vat_rate",0)),
+                         float(normalized.get("vat_amount",0)),float(normalized.get("payable_total",0)),
+                         normalized.get("raw_data",""),now_text()))
+                    invoice_id=cur.lastrowid
+                    row={"invoice_no":normalized.get("invoice_no",""),"invoice_date":normalized.get("invoice_date",""),
+                         "seller":normalized.get("seller_name",""),"tax_id":normalized.get("seller_tax_id",""),
+                         "description":normalized.get("description",""),"base":normalized.get("taxable_amount",0),
+                         "rate":normalized.get("vat_rate",0),"vat":normalized.get("vat_amount",0),
+                         "payable":normalized.get("payable_total",0)}
+                    self.db.conn.execute("""INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at)
+                        VALUES(?,?,?,?,?)""",(case_id,"İndirilecek KDV",json.dumps(row,ensure_ascii=False),invoice_id,now_text()))
                 count+=1
                 suffix=(" — KONTROL: "+"; ".join(validation)) if validation else ""
                 self.import_log.insert("end",f"AKTARILDI: {Path(p).name}{suffix}\n")
@@ -613,6 +622,8 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Kaydet",command=self.save_current_grid,style="Accent.TButton").pack(side="left",padx=5)
         ttk.Button(bar,text="Excel Şablonu Yükle",command=self.load_template).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(self.current_case_id,self.current_list_type)).pack(side="left",padx=5)
+        if list_type=="Yüklenilen KDV":
+            ttk.Button(bar,text="＋ İndirilecek KDV'den Seç",command=self.select_purchases_for_loaded).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel'e Aktar",command=self.export_list).pack(side="left",padx=5)
         filterbar=tk.Frame(c,bg="white");filterbar.pack(fill="x",padx=14)
         tk.Label(filterbar,text="Tabloda ara / filtrele:",bg="white").pack(side="left")
@@ -882,6 +893,56 @@ class KdvApp(tk.Tk):
                 return
             wb.save(path);messagebox.showinfo("Şablon kopyalandı","Şablon biçimi korundu. Veri eşleştirmesi yapılmadığı için satır aktarılmadı.")
         except Exception as ex:messagebox.showerror("Dışa aktarma hatası",str(ex))
+
+    def select_purchases_for_loaded(self):
+        """Create loaded-VAT rows from selected deductible-VAT source invoices."""
+        if not self.current_case_id:
+            return messagebox.showinfo("Dosya seçin","Önce bir iade dosyası seçin.")
+        win=tk.Toplevel(self);win.title("İndirilecek KDV kayıtlarından seç");win.geometry("1050x600");win.transient(self);win.grab_set()
+        tk.Label(win,text="Yüklenilen KDV listesine aktarılacak faturaları seçin. Bünyeye giren tutar alanı boş bırakılır.",
+                 anchor="w",wraplength=980).pack(fill="x",padx=14,pady=12)
+        wrap=tk.Frame(win);wrap.pack(fill="both",expand=True,padx=14,pady=8)
+        cols=("id","no","date","seller","taxid","base","vat","pay")
+        tv=ttk.Treeview(wrap,columns=cols,show="headings",selectmode="extended")
+        for col,head,width in [("id","ID",55),("no","Fatura No",160),("date","Tarih",100),("seller","Satıcı",230),
+                               ("taxid","VKN/TCKN",110),("base","Matrah",110),("vat","KDV",100),("pay","Ödenecek",110)]:
+            tv.heading(col,text=head);tv.column(col,width=width)
+        sy=ttk.Scrollbar(wrap,orient="vertical",command=tv.yview);tv.configure(yscrollcommand=sy.set)
+        tv.pack(side="left",fill="both",expand=True);sy.pack(side="right",fill="y")
+        existing={r["source_invoice_id"] for r in self.db.rows(
+            "SELECT source_invoice_id FROM list_rows WHERE case_id=? AND list_type='Yüklenilen KDV' AND source_invoice_id IS NOT NULL",
+            (self.current_case_id,))}
+        purchases=self.db.rows("""SELECT i.* FROM invoices i
+            WHERE i.case_id=? AND EXISTS (SELECT 1 FROM list_rows l
+                WHERE l.case_id=i.case_id AND l.list_type='İndirilecek KDV' AND l.source_invoice_id=i.id)
+            ORDER BY i.invoice_date,i.invoice_no""",(self.current_case_id,))
+        for inv in purchases:
+            if inv["id"] in existing: continue
+            tv.insert("","end",values=(inv["id"],inv["invoice_no"],inv["invoice_date"],inv["seller_name"],
+                inv["seller_tax_id"],inv["taxable_amount"],inv["vat_amount"],inv["payable_total"]))
+        def add_selected():
+            chosen=tv.selection()
+            if not chosen:return messagebox.showinfo("Seçim","Aktarılacak en az bir fatura seçin.",parent=win)
+            added=0
+            try:
+                with self.db.conn:
+                    for item in chosen:
+                        inv_id=int(tv.item(item,"values")[0])
+                        inv=self.db.conn.execute("SELECT * FROM invoices WHERE id=? AND case_id=?",(inv_id,self.current_case_id)).fetchone()
+                        if not inv: continue
+                        row={"invoice_no":inv["invoice_no"],"invoice_date":inv["invoice_date"],"seller":inv["seller_name"],
+                             "tax_id":inv["seller_tax_id"],"description":inv["description"],"base":inv["taxable_amount"],
+                             "rate":inv["vat_rate"],"vat":inv["vat_amount"],"payable":inv["payable_total"],
+                             "built_in_amount":""}
+                        self.db.conn.execute("""INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at)
+                            VALUES(?,?,?,?,?)""",(self.current_case_id,"Yüklenilen KDV",json.dumps(row,ensure_ascii=False),inv_id,now_text()))
+                        added+=1
+                win.destroy()
+                messagebox.showinfo("Aktarım tamamlandı",f"{added} fatura Yüklenilen KDV listesine eklendi. Bünyeye giren tutar boş bırakıldı.")
+                self.open_list("Yüklenilen KDV",self.current_case_id)
+            except Exception as ex:
+                messagebox.showerror("Aktarım hatası",str(ex),parent=win)
+        ttk.Button(win,text="Seçilenleri Yüklenilen KDV'ye Aktar",command=add_selected,style="Accent.TButton").pack(pady=12)
 
     def show_counterparties(self):
         c=self.page("Karşıt İnceleme Takip Merkezi","Kapsam değerlendirmesi ve takip işlemleri ayrı tutulur. Mevzuat dayanağı doğrulanmadan otomatik kapsam sonucu verilmez.")

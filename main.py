@@ -625,7 +625,10 @@ class KdvApp(tk.Tk):
                         """INSERT INTO list_rows(case_id,list_type,row_data,internal_note,created_at)
                            VALUES(?,?,?,?,?)""",
                         (self.current_case_id,self.current_list_type,row_data,vals[10],now_text()))
-                    retained_ids.append(cur.lastrowid)
+                    new_id=cur.lastrowid
+                    vals[0]=new_id
+                    grid.item(item,values=vals)
+                    retained_ids.append(new_id)
                 if retained_ids:
                     marks=",".join("?" for _ in retained_ids)
                     self.db.conn.execute(

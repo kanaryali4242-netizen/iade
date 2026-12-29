@@ -21,6 +21,14 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import tkinter as tk
 
+# Shared business-rule services used by the desktop application.
+from core.invoice_engine import normalize_invoice, find_duplicates, validate_invoice
+from core.legal_engine import Rule as LegalRule, evaluate_rule
+from core.template_engine import inspect_template, suggest_mapping, populate_template
+from core.counterpart_engine import CounterpartService
+from core.reconciliation import run_invoice_checks, reconcile_totals
+from core.archive_engine import ArchiveManager
+
 try:
     from openpyxl import load_workbook, Workbook
 except Exception:

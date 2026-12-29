@@ -518,7 +518,7 @@ class KdvApp(tk.Tk):
         c=self.page("İade Listeleri","Önce iade dosyasını, ardından çalışacağınız listeyi seçin.")
         if c is None:return
         bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=14)
-        tk.Label(bar,text="İade dosyası:",bg="white").pack(side="left)
+        tk.Label(bar,text="İade dosyası:",bg="white").pack(side="left")
         var,mp=self.case_selector(bar)
         if not mp:return tk.Label(c,text="Önce iade dosyası oluşturun.",bg="white").pack(pady=30)
         ttk.Button(bar,text="Listeyi Aç",command=lambda:self.open_list(self.list_var.get(),mp[var.get()])).pack(side="left",padx=6)

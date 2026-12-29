@@ -137,11 +137,28 @@ class Database:
           source_name TEXT NOT NULL, source_url TEXT NOT NULL, valid_from TEXT NOT NULL,
           valid_to TEXT DEFAULT '', verification_status TEXT NOT NULL DEFAULT 'Kontrol edilmeli',
           created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS refund_definitions(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS refund_definition_codes(id INTEGER PRIMARY KEY,definition_id INTEGER NOT NULL REFERENCES refund_definitions(id) ON DELETE CASCADE,declaration_section TEXT NOT NULL,code TEXT NOT NULL,description TEXT NOT NULL,UNIQUE(definition_id,declaration_section,code));
+        CREATE TABLE IF NOT EXISTS refund_definition_lists(id INTEGER PRIMARY KEY,definition_id INTEGER NOT NULL REFERENCES refund_definitions(id) ON DELETE CASCADE,list_name TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 1,UNIQUE(definition_id,list_name));
         """)
         # Backward-compatible schema migration for databases created by earlier versions.
         columns={r["name"] for r in self.conn.execute("PRAGMA table_info(legal_rules)").fetchall()}
         if "conditions_json" not in columns:
             self.conn.execute("ALTER TABLE legal_rules ADD COLUMN conditions_json TEXT NOT NULL DEFAULT '{}'")
+        for nm in ("İhraç Kayıtlı Teslim","İmalatçıların Mal İhracatları"):
+            self.conn.execute("INSERT OR IGNORE INTO refund_definitions(name,created_at,updated_at) VALUES(?,?,?)",(nm,now_text(),now_text()))
+        for nm,sec,code,desc in [
+            ("İhraç Kayıtlı Teslim","İhraç Kaydıyla Teslimlere İlişkin Bildirim","701","İhraç kayıtlı teslim"),
+            ("İmalatçıların Mal İhracatları","Tam İstisna","338","İmalatçıların Mal İhracatları")]:
+            did=self.conn.execute("SELECT id FROM refund_definitions WHERE name=?",(nm,)).fetchone()[0]
+            self.conn.execute("INSERT OR IGNORE INTO refund_definition_codes(definition_id,declaration_section,code,description) VALUES(?,?,?,?)",(did,sec,code,desc))
+        for nm,ln in [
+            ("İhraç Kayıtlı Teslim","İndirilecek KDV Listesi"),
+            ("İhraç Kayıtlı Teslim","İhraç Kayıtlı Satış Fatura Listesi"),
+            ("İmalatçıların Mal İhracatları","İndirilecek KDV Listesi"),
+            ("İmalatçıların Mal İhracatları","301 ve 338 Beyanname Kodundan İşlem Türüne Yönelik Satış Faturaları Listesi")]:
+            did=self.conn.execute("SELECT id FROM refund_definitions WHERE name=?",(nm,)).fetchone()[0]
+            self.conn.execute("INSERT OR IGNORE INTO refund_definition_lists(definition_id,list_name,required) VALUES(?,?,1)",(did,ln))
         self.conn.commit()
 
     def execute(self, sql, params=()):
@@ -510,6 +527,64 @@ class KdvApp(tk.Tk):
                           ("Satış Fatura Listesi",lambda:self.open_list("Satış Fatura Listesi")),
                           ("Karşıt İncelemeler",self.show_counterparties),("Kontroller",self.show_controls)]:
             ttk.Button(c,text=label,command=cmd).pack(anchor="w",padx=18,pady=5)
+
+    def show_refund_definitions(self):
+        c=self.page("İade Tanımlamaları","İade türlerini, beyanname bölümlerini/kodlarını ve bağlı listeleri buradan yönet.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=12,pady=10)
+        ttk.Button(bar,text="＋ Yeni Tanım",command=self.edit_refund_definition,style="Accent.TButton").pack(side="left")
+        ttk.Button(bar,text="Düzenle",command=lambda:self.edit_refund_definition(tv)).pack(side="left",padx=6)
+        tv=self.tree(c,("id","name","codes","lists"),("ID","İade Türü","Beyanname Bölümü / Kod","Liste Sayısı"),height=20)
+        for d in self.db.rows("SELECT * FROM refund_definitions ORDER BY name"):
+            codes=self.db.rows("SELECT declaration_section,code FROM refund_definition_codes WHERE definition_id=?",(d["id"],))
+            n=self.db.rows("SELECT COUNT(*) n FROM refund_definition_lists WHERE definition_id=?",(d["id"],))[0]["n"]
+            tv.insert("","end",values=(d["id"],d["name"],", ".join(f'{x["declaration_section"]}: {x["code"]}' for x in codes),n))
+
+    def edit_refund_definition(self,tv=None):
+        did=None
+        if tv is not None:
+            sel=tv.selection()
+            if not sel:return messagebox.showinfo("Seçim","Önce bir tanım seçin.")
+            did=int(tv.item(sel[0],"values")[0])
+        old=self.db.rows("SELECT * FROM refund_definitions WHERE id=?",(did,)) if did else []
+        codes=self.db.rows("SELECT * FROM refund_definition_codes WHERE definition_id=?",(did,)) if did else []
+        lists=self.db.rows("SELECT * FROM refund_definition_lists WHERE definition_id=?",(did,)) if did else []
+        win=tk.Toplevel(self);win.title("İade Tanımı");win.geometry("700x650");win.transient(self);win.grab_set()
+        tk.Label(win,text="İade türü adı").pack(anchor="w",padx=16,pady=(12,2))
+        name=tk.Entry(win);name.pack(fill="x",padx=16);name.insert(0,old[0]["name"] if old else "")
+        tk.Label(win,text="Beyanname bölümü | Kod | Açıklama (her satıra bir kayıt)").pack(anchor="w",padx=16,pady=(10,2))
+        ct=tk.Text(win,height=9);ct.pack(fill="both",expand=True,padx=16)
+        for x in codes:ct.insert("end",f'{x["declaration_section"]} | {x["code"]} | {x["description"]}\n')
+        tk.Label(win,text="Bağlı listeler (her satıra bir liste; isteğe bağlı için [opsiyonel])").pack(anchor="w",padx=16,pady=(10,2))
+        lt=tk.Text(win,height=7);lt.pack(fill="both",expand=True,padx=16)
+        for x in lists:lt.insert("end",x["list_name"]+(" [opsiyonel]" if not x["required"] else "")+"\n")
+        def save():
+            nm=name.get().strip()
+            if not nm:return messagebox.showwarning("Eksik bilgi","İade türü adı zorunludur.",parent=win)
+            parsed=[]
+            for line in ct.get("1.0","end").splitlines():
+                if not line.strip():continue
+                p=[v.strip() for v in line.split("|",2)]
+                if len(p)!=3 or not all(p):return messagebox.showerror("Kod biçimi","Bölüm | Kod | Açıklama biçimini kullanın.",parent=win)
+                parsed.append(p)
+            if not parsed:return messagebox.showwarning("Kod gerekli","En az bir beyanname kodu girin.",parent=win)
+            pl=[]
+            for line in lt.get("1.0","end").splitlines():
+                line=line.strip()
+                if line:pl.append((line[:-11].strip(),0) if line.endswith("[opsiyonel]") else (line,1))
+            if not pl:return messagebox.showwarning("Liste gerekli","En az bir bağlı liste girin.",parent=win)
+            try:
+                with self.db.conn:
+                    if did:
+                        self.db.conn.execute("UPDATE refund_definitions SET name=?,updated_at=? WHERE id=?",(nm,now_text(),did))
+                        self.db.conn.execute("DELETE FROM refund_definition_codes WHERE definition_id=?",(did,))
+                        self.db.conn.execute("DELETE FROM refund_definition_lists WHERE definition_id=?",(did,))
+                    else:did=self.db.conn.execute("INSERT INTO refund_definitions(name,created_at,updated_at) VALUES(?,?,?)",(nm,now_text(),now_text())).lastrowid
+                    for sec,code,desc in parsed:self.db.conn.execute("INSERT INTO refund_definition_codes(definition_id,declaration_section,code,description) VALUES(?,?,?,?)",(did,sec,code,desc))
+                    for ln,req in pl:self.db.conn.execute("INSERT INTO refund_definition_lists(definition_id,list_name,required) VALUES(?,?,?)",(did,ln,req))
+                win.destroy();self.show_refund_definitions()
+            except Exception as ex:messagebox.showerror("Kayıt hatası",str(ex),parent=win)
+        ttk.Button(win,text="Tanımı Kaydet",command=save,style="Accent.TButton").pack(pady=10)
 
     def case_selector(self,parent):
         cases=self.db.rows("""SELECT c.id,t.name||' | '||c.title label FROM refund_cases c JOIN taxpayers t ON t.id=c.taxpayer_id ORDER BY c.id DESC""")

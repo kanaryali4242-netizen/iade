@@ -163,47 +163,77 @@ class InvoiceImporter:
     """Extracts source data conservatively; uncertain mappings remain reviewable."""
     @staticmethod
     def from_xml(path):
-        root = ET.parse(path).getroot()
-        def find_text(*names):
-            wanted = {n.lower() for n in names}
-            for el in root.iter():
-                if el.tag.split("}")[-1].lower() in wanted and clean_text(el.text):
-                    return clean_text(el.text)
-            return ""
-        def find_amount(*names):
-            val = find_text(*names)
-            try:
-                return float(val.replace(".", "").replace(",", ".")) if "," in val else float(val or 0)
-            except ValueError:
-                return 0.0
-        return {
-            "source_file": str(path), "source_type": "XML",
-            "ettn": find_text("UUID", "ETTN"), "invoice_no": find_text("ID"),
-            "invoice_date": find_text("IssueDate"), "seller_name": find_text("RegistrationName"),
-            "seller_tax_id": find_text("CompanyID", "VKN", "TCKN"),
-            "description": find_text("Note", "Name"), "taxable_amount": find_amount("TaxExclusiveAmount"),
-            "vat_amount": find_amount("TaxAmount"), "payable_total": find_amount("PayableAmount"),
-            "raw_data": ET.tostring(root, encoding="unicode")[:500000]
-        }
+        root=ET.parse(path).getroot()
+        def local(el):return el.tag.split("}")[-1]
+        def first(parent,name):
+            return next((x for x in parent.iter() if local(x)==name and clean_text(x.text)),"")
+        def val(parent,name,default=""):
+            node=first(parent,name);return clean_text(node.text) if node is not None else default
+        def amount(parent,name):
+            raw=val(parent,name,"0")
+            try:return float(raw.replace(",","."))
+            except ValueError:return 0.0
+        supplier=first(root,"AccountingSupplierParty")
+        customer=first(root,"AccountingCustomerParty")
+        supplier=supplier if supplier is not None else root
+        customer=customer if customer is not None else root
+        supplier_party=first(supplier,"Party") or supplier
+        customer_party=first(customer,"Party") or customer
+        supplier_tax=first(supplier_party,"PartyIdentification")
+        customer_tax=first(customer_party,"PartyIdentification")
+        supplier_tax_id=val(supplier_tax,"ID") if supplier_tax is not None else ""
+        customer_tax_id=val(customer_tax,"ID") if customer_tax is not None else ""
+        supplier_name=val(first(supplier_party,"PartyName"),"Name") if first(supplier_party,"PartyName") is not None else val(first(supplier_party,"PartyLegalEntity"),"RegistrationName")
+        customer_name=val(first(customer_party,"PartyName"),"Name") if first(customer_party,"PartyName") is not None else val(first(customer_party,"PartyLegalEntity"),"RegistrationName")
+        tax_exclusive=amount(root,"TaxExclusiveAmount")
+        vat_total=amount(root,"TaxAmount")
+        payable=amount(root,"PayableAmount")
+        lines=[]
+        for line in (x for x in root.iter() if local(x)=="InvoiceLine"):
+            desc=val(first(line,"Item"),"Name") if first(line,"Item") is not None else ""
+            if desc:lines.append(desc)
+        rate_nodes=[x for x in root.iter() if local(x)=="Percent" and clean_text(x.text)]
+        rates=[]
+        for node in rate_nodes:
+            try:rates.append(float(node.text))
+            except ValueError:pass
+        return {"source_file":str(path),"source_type":"XML","ettn":val(root,"UUID"),
+            "invoice_no":val(root,"ID"),"invoice_date":val(root,"IssueDate"),
+            "seller_name":supplier_name,"seller_tax_id":supplier_tax_id,
+            "buyer_name":customer_name,"buyer_tax_id":customer_tax_id,
+            "description":"; ".join(lines),"taxable_amount":tax_exclusive,
+            "vat_rate":rates[0] if rates else 0,"vat_amount":vat_total,"payable_total":payable,
+            "raw_data":ET.tostring(root,encoding="unicode")[:500000]}
 
     @staticmethod
     def from_pdf(path):
-        if PdfReader is None:
-            raise RuntimeError("PDF okumak için pypdf paketi kurulu değil.")
-        reader = PdfReader(str(path))
-        text = "\n".join((p.extract_text() or "") for p in reader.pages)
+        if PdfReader is None:raise RuntimeError("PDF okumak için pypdf paketi kurulu değil.")
+        reader=PdfReader(str(path));text="\n".join((p.extract_text() or "") for p in reader.pages)
+        if len(text.strip())<30:
+            try:
+                from pdf2image import convert_from_path
+                import pytesseract
+                images=convert_from_path(str(path),dpi=220,first_page=1,last_page=min(len(reader.pages),8))
+                text="\n".join(pytesseract.image_to_string(img,lang="tur+eng") for img in images)
+            except Exception as ex:
+                raise RuntimeError("PDF metin içermiyor; taranmış belge OCR gerektiriyor. Windows'ta Tesseract OCR ve Poppler kurulu olmalı. Ayrıntı: "+str(ex))
         def match(pattern):
-            m = re.search(pattern, text, re.I | re.M)
-            return clean_text(m.group(1)) if m else ""
-        return {
-            "source_file": str(path), "source_type": "PDF",
-            "ettn": match(r"(?:ETTN|UUID)\s*[:：]?\s*([A-F0-9-]{20,})"),
-            "invoice_no": match(r"(?:Fatura\s*No|Belge\s*No)\s*[:：]?\s*([A-Z0-9-]+)"),
-            "invoice_date": match(r"(?:Fatura\s*Tarihi|Düzenlenme\s*Tarihi)\s*[:：]?\s*(\d{2}[./-]\d{2}[./-]\d{4})"),
-            "seller_name": "", "seller_tax_id": "", "description": "",
-            "taxable_amount": 0, "vat_amount": 0, "payable_total": 0,
-            "raw_data": text[:500000]
-        }
+            m=re.search(pattern,text,re.I|re.M);return clean_text(m.group(1)) if m else ""
+        def amount(pattern):
+            raw=match(pattern)
+            try:return float(money(raw)) if raw else 0.0
+            except Exception:return 0.0
+        taxid=match(r"(?:VKN|TCKN|Vergi Kimlik No)\s*[:：]?\s*(\d{10,11})")
+        return {"source_file":str(path),"source_type":"PDF",
+            "ettn":match(r"(?:ETTN|UUID)\s*[:：]?\s*([A-F0-9-]{20,})"),
+            "invoice_no":match(r"(?:Fatura\s*No|Belge\s*No)\s*[:：]?\s*([A-Z0-9-]+)"),
+            "invoice_date":match(r"(?:Fatura\s*Tarihi|Düzenlenme\s*Tarihi)\s*[:：]?\s*(\d{2}[./-]\d{2}[./-]\d{4})"),
+            "seller_name":match(r"(?:Satıcı|Firma Ünvanı)\s*[:：]?\s*(.+)"),
+            "seller_tax_id":taxid,"description":match(r"(?:Mal Hizmet|Açıklama)\s*[:：]?\s*(.+)"),
+            "taxable_amount":amount(r"(?:Mal Hizmet Toplam Tutarı|Matrah)\s*[:：]?\s*([\d.,]+)"),
+            "vat_amount":amount(r"(?:Hesaplanan KDV|KDV Toplamı)\s*[:：]?\s*([\d.,]+)"),
+            "payable_total":amount(r"(?:Ödenecek Tutar|Vergiler Dahil Toplam)\s*[:：]?\s*([\d.,]+)"),
+            "raw_data":text[:500000]}
 
 class KdvApp(tk.Tk):
     def __init__(self):
@@ -613,8 +643,13 @@ class KdvApp(tk.Tk):
         var,mp=self.case_selector(bar)
         if not mp:return tk.Label(c,text="Önce iade dosyası oluşturun.",bg="white").pack(pady=30)
         ttk.Button(bar,text="Listeyi Aç",command=lambda:self.open_list(self.list_var.get(),mp[var.get()])).pack(side="left",padx=6)
+        case=self.db.rows("SELECT refund_type,period_start,period_end FROM refund_cases WHERE id=?",(mp[var.get()],))[0]
+        req=self.db.rows("""SELECT list_type FROM list_requirements WHERE refund_type IN ('Genel',?)
+            AND verification_status='Resmî kaynakla doğrulandı' AND valid_from<=?
+            AND (valid_to='' OR valid_to>=?)""",(case["refund_type"],case["period_start"],case["period_end"]))
+        dynamic_types=list(dict.fromkeys(self.LIST_TYPES+[r["list_type"] for r in req]))
         self.list_var=tk.StringVar(value=self.LIST_TYPES[1])
-        ttk.Combobox(c,textvariable=self.list_var,values=self.LIST_TYPES,state="readonly",width=45).pack(anchor="w",padx=20)
+        ttk.Combobox(c,textvariable=self.list_var,values=dynamic_types,state="readonly",width=45).pack(anchor="w",padx=20)
         ttk.Button(c,text="Seçili dosya için doğrulanmış liste gereksinimlerini göster",
             command=lambda:self.show_case_list_requirements(mp[var.get()])).pack(anchor="w",padx=20,pady=8)
         tk.Label(c,text="Liste tablosu, seçimden sonra çalışma alanını kaplayacak şekilde açılır.",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=20,pady=12)
@@ -1127,10 +1162,37 @@ class KdvApp(tk.Tk):
         if c is None:return
         bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=(12,0))
         ttk.Button(bar,text="＋ Mevzuat Kuralı Ekle",command=self.add_rule).pack(side="left")
+        ttk.Button(bar,text="＋ Liste Gereksinimi Tanımla",command=self.add_list_requirement).pack(side="left",padx=6)
         tv=self.tree(c,("id","title","refund_type","rule_category","valid_from","valid_to","verification_status"),
                      ("ID","Kural / Başlık","İade Türü","Kategori","Yürürlük Başlangıcı","Yürürlük Sonu","Doğrulama"))
         for r in self.db.rows("SELECT * FROM legal_rules ORDER BY id DESC"):
             tv.insert("","end",values=(r["id"],r["title"],r["refund_type"],r["rule_category"],r["valid_from"],r["valid_to"],r["verification_status"]))
+
+    def add_list_requirement(self):
+        win=tk.Toplevel(self);win.title("İade Türüne Göre Liste Gereksinimi");win.geometry("600x500");win.transient(self);win.grab_set()
+        fields={}
+        for label,key,default in [("İade türü (Genel veya dosyadaki tam tür)","type","Genel"),
+            ("Liste adı","list",""),("Resmî kaynak adı","source","KDV Genel Uygulama Tebliği"),
+            ("Resmî kaynak URL","url",""),("Yürürlük başlangıcı (YYYY-AA-GG)","from",""),
+            ("Yürürlük sonu (boş = devam ediyor)","to","")]:
+            tk.Label(win,text=label).pack(anchor="w",padx=18,pady=(9,2))
+            e=tk.Entry(win);e.pack(fill="x",padx=18);e.insert(0,default);fields[key]=e
+        status=ttk.Combobox(win,values=["Kontrol edilmeli","Resmî kaynakla doğrulandı"],state="readonly")
+        status.set("Kontrol edilmeli");status.pack(fill="x",padx=18,pady=10)
+        def save():
+            vals={k:e.get().strip() for k,e in fields.items()}
+            if not all(vals[k] for k in ("type","list","source","url","from")):
+                return messagebox.showwarning("Eksik bilgi","İade türü, liste, kaynak, URL ve yürürlük başlangıcı zorunludur.",parent=win)
+            try:
+                date.fromisoformat(vals["from"])
+                if vals["to"]:date.fromisoformat(vals["to"])
+            except ValueError:return messagebox.showerror("Tarih","Tarihleri YYYY-AA-GG biçiminde girin.",parent=win)
+            if status.get()=="Resmî kaynakla doğrulandı" and not vals["url"].startswith("https://"):
+                return messagebox.showwarning("Kaynak","Doğrulanmış kural için HTTPS kaynak adresi gerekir.",parent=win)
+            self.db.execute("""INSERT INTO list_requirements(refund_type,list_type,source_name,source_url,valid_from,valid_to,verification_status,created_at)
+                VALUES(?,?,?,?,?,?,?,?)""",(vals["type"],vals["list"],vals["source"],vals["url"],vals["from"],vals["to"],status.get(),now_text()))
+            win.destroy();self.show_rules()
+        ttk.Button(win,text="Kaydet",command=save,style="Accent.TButton").pack(pady=15)
 
     def add_rule(self):
         win=tk.Toplevel(self);win.title("Mevzuat Kuralı");win.geometry("650x680");win.transient(self);win.grab_set()
@@ -1141,7 +1203,9 @@ class KdvApp(tk.Tk):
             tk.Label(win,text=label).pack(anchor="w",padx=18,pady=(8,2))
             e=tk.Entry(win);e.pack(fill="x",padx=18);fields[key]=e
         tk.Label(win,text="Kural açıklaması / koşullar").pack(anchor="w",padx=18,pady=(8,2))
-        body=tk.Text(win,height=7);body.pack(fill="both",expand=True,padx=18)
+        body=tk.Text(win,height=5);body.pack(fill="both",expand=True,padx=18)
+        tk.Label(win,text='Koşul JSON (ör. {"iade_turu":"İhracat"}). Bilinmeyen olgular otomatik onaylanmaz.').pack(anchor="w",padx=18,pady=(8,2))
+        condition_box=tk.Text(win,height=3);condition_box.pack(fill="x",padx=18);condition_box.insert("1.0","{}")
         tk.Label(win,text="Doğrulama durumu").pack(anchor="w",padx=18,pady=(8,2))
         status=ttk.Combobox(win,values=["Doğrulama bekliyor","Resmî kaynakla doğrulandı","Yürürlükten kalktı","İnceleme gerekli"],state="readonly");status.set("Doğrulama bekliyor");status.pack(fill="x",padx=18)
         def save():
@@ -1154,9 +1218,12 @@ class KdvApp(tk.Tk):
                     except ValueError:return messagebox.showerror("Tarih","Yürürlük tarihlerini YYYY-AA-GG girin.",parent=win)
             if status.get()=="Resmî kaynakla doğrulandı" and (not fields["source"].get().strip() or not fields["url"].get().strip() or not fields["verifier"].get().strip()):
                 return messagebox.showwarning("Dayanak gerekli","Doğrulanmış olarak işaretlemek için kaynak adı, URL ve doğrulayan kişi girilmelidir.",parent=win)
-            self.db.execute("""INSERT INTO legal_rules(title,refund_type,rule_category,rule_text,source_name,source_url,valid_from,valid_to,verification_status,verified_by,verified_at,created_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",(fields["title"].get(),fields["type"].get() or "Genel",fields["category"].get(),body.get("1.0","end").strip(),
-                fields["source"].get(),fields["url"].get(),vf,vt,status.get(),fields["verifier"].get(),now_text() if status.get()=="Resmî kaynakla doğrulandı" else "",now_text()))
+            try:conditions=json.loads(condition_box.get("1.0","end").strip() or "{}")
+            except Exception as ex:return messagebox.showerror("Koşul JSON hatası",str(ex),parent=win)
+            if not isinstance(conditions,dict):return messagebox.showerror("Koşul biçimi","Koşullar JSON nesnesi olmalıdır.",parent=win)
+            self.db.execute("""INSERT INTO legal_rules(title,refund_type,rule_category,rule_text,source_name,source_url,valid_from,valid_to,verification_status,verified_by,verified_at,created_at,conditions_json)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(fields["title"].get(),fields["type"].get() or "Genel",fields["category"].get(),body.get("1.0","end").strip(),
+                fields["source"].get(),fields["url"].get(),vf,vt,status.get(),fields["verifier"].get(),now_text() if status.get()=="Resmî kaynakla doğrulandı" else "",now_text(),json.dumps(conditions,ensure_ascii=False)))
             win.destroy();self.show_rules()
         ttk.Button(win,text="Kuralı Kaydet",command=save,style="Accent.TButton").pack(pady=14)
 
@@ -1187,14 +1254,20 @@ class KdvApp(tk.Tk):
                             warnings+=1;out.insert("end",f"DÖNEM DIŞI OLABİLİR: {inv['invoice_no']} — {inv['invoice_date']}\n")
                     except Exception:
                         warnings+=1;out.insert("end",f"TARİH BİÇİMİ İNCELENSİN: {inv['invoice_no']} — {inv['invoice_date']}\n")
-            rules=self.db.rows("""SELECT * FROM legal_rules WHERE verification_status='Resmî kaynakla doğrulandı'
-                AND (refund_type='Genel' OR refund_type=?)""",(case["refund_type"],))
+            rules=self.db.rows("SELECT * FROM legal_rules WHERE refund_type IN ('Genel',?)",(case["refund_type"],))
             out.insert("end",f"\nFatura sayısı: {len(invoices)}\nTemel veri uyarısı: {warnings}\n")
-            out.insert("end",f"Dosyayla eşleşen doğrulanmış kural kaydı: {len(rules)}\n")
-            if not rules:
-                out.insert("end","\nMEVZUAT SONUCU: KONTROL EDİLMELİ — Bu dosya ve dönem için doğrulanmış kural kaydı bulunamadı. Sistem mevzuata uygunluk onayı vermez.\n")
-            else:
-                out.insert("end","\nMevzuat kural kayıtları mevcut. Kural koşullarının dosya verilerine uygulanması ve mesleki değerlendirme ayrıca yapılmalıdır.\n")
+            evaluated=[]
+            for rule in rules:
+                try:
+                    obj=LegalRule(rule["id"],rule["title"],rule["refund_type"],rule["rule_category"],rule["rule_text"],
+                        rule["source_name"],rule["source_url"],rule["valid_from"],rule["valid_to"],
+                        rule["verification_status"],json.loads(rule["conditions_json"] or "{}"))
+                    result=evaluate_rule(obj,case["refund_type"],case["period_start"],case["period_end"],{"iade_turu":case["refund_type"]})
+                    evaluated.append(result)
+                    out.insert("end",f"MEVZUAT: {rule['title']} — {result.status}: {result.reason}\n")
+                except Exception as ex:out.insert("end",f"MEVZUAT KURALI İNCELENMELİ: {rule['title']} — {ex}\n")
+            if not evaluated or all(x.status!="Uygulanabilir" for x in evaluated):
+                out.insert("end","\nMEVZUAT SONUCU: KONTROL EDİLMELİ — Bu dönem ve iade türü için uygulanabilirliği doğrulanmış yeterli kural yok.\n")
             self.run_declaration_reconciliation(case_id,out)
             out.insert("end","\nNot: Bu kontrol ekranı tek başına iade uygunluk raporu veya YMM tasdik sonucu değildir.\n")
         ttk.Button(bar,text="Beyanname Tutarlarını Gir",command=lambda:self.capture_declaration(mp[var.get()])).pack(side="left",padx=6)

@@ -31,7 +31,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   windows-build:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-build-once]')
+    if: github.event_name == 'workflow_dispatch'
     needs: checks
     runs-on: windows-latest
     steps:

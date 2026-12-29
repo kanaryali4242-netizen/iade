@@ -87,8 +87,9 @@ class Database:
           description TEXT DEFAULT '', quantity TEXT DEFAULT '', unit TEXT DEFAULT '',
           taxable_amount REAL DEFAULT 0, vat_rate REAL DEFAULT 0,
           vat_amount REAL DEFAULT 0, payable_total REAL DEFAULT 0,
-          raw_data TEXT DEFAULT '', created_at TEXT NOT NULL,
-          UNIQUE(case_id, ettn), UNIQUE(case_id, invoice_no, seller_tax_id, invoice_date));
+          raw_data TEXT DEFAULT '', created_at TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_invoice_ettn ON invoices(case_id,ettn) WHERE ettn<>'';
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_invoice_identity ON invoices(case_id,invoice_no,seller_tax_id,invoice_date) WHERE invoice_no<>'';
         CREATE TABLE IF NOT EXISTS list_rows(
           id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES refund_cases(id),
           list_type TEXT NOT NULL, row_data TEXT NOT NULL, internal_note TEXT DEFAULT '',
@@ -259,7 +260,7 @@ class KdvApp(tk.Tk):
             choice = messagebox.askyesnocancel("Kaydedilmemiş değişiklikler",
                 "Değişiklikler kaydedilsin mi?\n\nEvet: Kaydet\nHayır: Kaydetmeden kapat\nİptal: İşleme dön")
             if choice is None: return False
-            if choice: self.save_current_grid()
+            if choice and not self.save_current_grid(): return False
             self.dirty = False
         for child in self.workspace.winfo_children(): child.destroy()
         self.active_view = None
@@ -640,7 +641,8 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Görüşme / Evrak Ekle",command=lambda:self.add_counter_event(tv)).pack(side="left",padx=5)
         tv=self.tree(c,("id","company_name","taxpayer_id","scope_status","status","phone","updated_at"),
                      ("ID","Karşı Firma","VKN/TCKN","Mevzuat Kapsamı","Takip Durumu","Telefon","Son Güncelleme"))
-        for r in self.db.rows("SELECT * FROM counterparties ORDER BY id DESC"):
+        case_id = mp[var.get()]
+        for r in self.db.rows("SELECT * FROM counterparties WHERE case_id=? ORDER BY id DESC",(case_id,)):
             tv.insert("","end",values=(r["id"],r["company_name"],r["taxpayer_id"],r["scope_status"],r["status"],r["phone"],r["updated_at"]))
 
     def add_counterparty(self,case_id):

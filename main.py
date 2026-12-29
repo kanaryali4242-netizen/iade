@@ -813,7 +813,7 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Excel Şablonu Yükle",command=self.load_template).pack(side="left",padx=5)
         ttk.Button(bar,text="Şablon Kütüphanesi",command=self.show_template_library).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(self.current_case_id,self.current_list_type)).pack(side="left",padx=5)
-        if list_type=="Yüklenilen KDV":
+        if list_type=="Yüklenilen KDV" or list_type.endswith("· Yüklenilen KDV"):
             ttk.Button(bar,text="＋ İndirilecek KDV'den Seç",command=self.select_purchases_for_loaded).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel'e Aktar",command=self.export_list).pack(side="left",padx=5)
         filterbar=tk.Frame(c,bg="white");filterbar.pack(fill="x",padx=14)
@@ -826,7 +826,7 @@ class KdvApp(tk.Tk):
         headings=("Kayıt","Fatura No","Tarih","Satıcı","VKN/TCKN","Açıklama","Matrah","KDV %","KDV","Ödenecek","Karalama / Not")
         self.grid=self.tree(c,columns,headings,height=24)
         self.grid.bind("<Double-1>",self.edit_grid_cell)
-        if list_type=="Yüklenilen KDV": self.grid.bind("<Button-3>",self.show_invoice_context_menu)
+        if list_type=="Yüklenilen KDV" or list_type.endswith("· Yüklenilen KDV"): self.grid.bind("<Button-3>",self.show_invoice_context_menu)
         for key in ("<Control-c>","<Control-C>"): self.grid.bind(key,self.copy_grid_selection)
         for key in ("<Control-v>","<Control-V>"): self.grid.bind(key,self.paste_grid_clipboard)
         for key in ("<Control-f>","<Control-F>"): self.grid.bind(key,lambda e:filter_entry.focus_set())

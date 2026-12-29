@@ -259,7 +259,7 @@ class KdvApp(tk.Tk):
         try: style.theme_use("clam")
         except Exception: pass
         style.configure("Treeview", background="white", fieldbackground="white",
-                        foreground=COLORS["text"], rowheight=30, borderwidth=0)
+                        foreground=COLORS["text"], rowheight=32, borderwidth=1, relief="solid")
         style.configure("Treeview.Heading", background="#e9eef4", foreground=COLORS["text"],
                         font=("Segoe UI", 9, "bold"), padding=8)
         style.map("Treeview", background=[("selected", "#dce9f7")],
@@ -290,6 +290,7 @@ class KdvApp(tk.Tk):
             ("İade Dosyaları", self.show_cases),
             ("Fatura Aktarma Merkezi", self.show_import),
             ("İade Listeleri", self.show_lists),
+            ("İade Tanımlamaları", self.show_refund_definitions),
             ("Karşıt İnceleme Takip", self.show_counterparties),
             ("Mevzuat ve Kural Kütüphanesi", self.show_rules),
             ("Kontrol Merkezi", self.show_controls),
@@ -322,7 +323,7 @@ class KdvApp(tk.Tk):
     def page(self, title, subtitle=""):
         if not self.clear_workspace(): return None
         top = tk.Frame(self.workspace, bg=COLORS["bg"])
-        top.pack(fill="x", padx=24, pady=(22, 12))
+        top.pack(fill="x", padx=10, pady=(10, 6))
         tk.Label(top, text=title, bg=COLORS["bg"], fg=COLORS["text"],
                  font=("Segoe UI", 19, "bold")).pack(anchor="w")
         if subtitle:
@@ -330,7 +331,7 @@ class KdvApp(tk.Tk):
                      font=("Segoe UI", 9)).pack(anchor="w", pady=(5, 0))
         content = tk.Frame(self.workspace, bg=COLORS["white"], highlightbackground=COLORS["line"],
                            highlightthickness=1)
-        content.pack(fill="both", expand=True, padx=24, pady=(0, 22))
+        content.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         self.active_view = title
         return content
 
@@ -369,7 +370,8 @@ class KdvApp(tk.Tk):
             ttk.Button(actions, text=label, command=cmd).pack(side="left", padx=5)
 
     def tree(self, parent, columns, headings, height=16):
-        wrap = tk.Frame(parent, bg="white"); wrap.pack(fill="both", expand=True, padx=14, pady=12)
+        wrap = tk.Frame(parent, bg="white", highlightbackground=COLORS["line"], highlightthickness=1, bd=1, relief="solid")
+        wrap.pack(fill="both", expand=True, padx=8, pady=8)
         tv = ttk.Treeview(wrap, columns=columns, show="headings", height=height, selectmode="extended")
         for col, head in zip(columns, headings):
             tv.heading(col, text=head); tv.column(col, width=150, minwidth=80, anchor="w")

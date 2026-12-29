@@ -20,6 +20,13 @@ Bu belge, tek Windows masaüstü uygulamasında bulunması hedeflenen modülleri
 14. Yedekleme ve Geri Yükleme: kullanıcının başlattığı yerel yedekleme.
 15. İşlem Geçmişi: kritik kayıt değişikliklerinde eski/yeni değer ve tarihçe.
 
+## Yeni istekler — fatura görüntüleme ve Word rapor eki
+
+- Yüklenilen KDV listesinde satıra sağ tıklanınca bağlam menüsünde **Faturayı Göster** komutu bulunacak.
+- Komut, seçili liste satırının kaynak fatura kaydına (source_invoice_id) bağlı orijinal PDF/XML dosyasını yerel diskten açacak. Kaynak bağlantısı yoksa veya dosya taşınmış/silinmişse kullanıcıya açık uyarı verecek; benzer isimli başka bir belgeyi otomatik açmayacak.
+- KDV iade raporuna eklenecek **İlk 10 listesi** Word (.docx) olarak üretilecek. Mükellef, iade dosyası ve dönem bilgileri otomatik alınacak; liste verileri ilgili dosyanın kayıtlarından hazırlanacak; Word belgesi kullanıcı tarafından gözden geçirilip düzenlenebilecek.
+- İlk 10 listesinin kesin kapsamı ve sütunları kullanıcı tarafından teyit edilecek. Ön araştırmada 20 Seri No.lu SM, SMMM ve YMM Kanunu Genel Tebliği A-5 kapsamında en yüksek alışlara isabet eden ilk 10 karşıt inceleme tutanağının rapora eklenmesi hususuna atıf bulunduğundan, bu listeyle aynı şey olup olmadığı netleştirilmeden mevzuat kuralı veya otomatik seçim ölçütü kodlanmayacak.
+
 ## Mimari
 
 - Windows masaüstü arayüzü; yerel SQLite veritabanı.

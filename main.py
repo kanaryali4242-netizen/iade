@@ -629,7 +629,11 @@ class KdvApp(tk.Tk):
         for key in ("<Control-v>","<Control-V>"): self.grid.bind(key,self.paste_grid_clipboard)
         for key in ("<Control-f>","<Control-F>"): self.grid.bind(key,lambda e:filter_entry.focus_set())
         for key in ("<Control-s>","<Control-S>"): self.grid.bind(key,lambda e:self.save_current_grid())
+        for key in ("<Control-a>","<Control-A>"): self.grid.bind(key,self.select_all_grid_rows)
+        for key in ("<Control-z>","<Control-Z>"): self.grid.bind(key,self.grid_undo)
+        for key in ("<Control-y>","<Control-Y>"): self.grid.bind(key,self.grid_redo)
         self.grid.bind("<Delete>",self.clear_grid_cells)
+        self._grid_undo=[];self._grid_redo=[];self._active_grid_column=1
         self.grid_rows=[];self._grid_all_items=[]
         for r in self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,list_type)):
             d=json.loads(r["row_data"])
@@ -647,13 +651,13 @@ class KdvApp(tk.Tk):
     def filter_grid_rows(self):
         if not getattr(self,"grid",None): return
         query=(self.grid_filter.get() or "").strip().casefold()
+        attached=set(self.grid.get_children())
         for item in getattr(self,"_grid_all_items",[]):
             try:
                 vals=self.grid.item(item,"values")
                 match=not query or any(query in str(v).casefold() for v in vals)
-                if match:
-                    if not self.grid.exists(item): self.grid.reattach(item,"","end")
-                elif self.grid.exists(item): self.grid.detach(item)
+                if match and item not in attached:self.grid.reattach(item,"","end")
+                elif not match and item in attached:self.grid.detach(item)
             except tk.TclError: pass
         self.update_grid_totals()
 
@@ -676,6 +680,30 @@ class KdvApp(tk.Tk):
         self.grid_totals.config(text=(f"TÜM LİSTE • Matrah: {all_base:,.2f} TL | KDV: {all_vat:,.2f} TL | Genel: {all_pay:,.2f} TL     "
             f"GÖRÜNEN • Matrah: {vis_base:,.2f} TL | KDV: {vis_vat:,.2f} TL | Genel: {vis_pay:,.2f} TL"))
 
+    def _grid_snapshot(self):
+        return [tuple(self.grid.item(i,"values")) for i in getattr(self,"_grid_all_items",[])]
+
+    def _grid_restore(self,snapshot):
+        for item in self.grid.get_children():self.grid.delete(item)
+        self._grid_all_items=[]
+        for values in snapshot:
+            item=self.grid.insert("","end",values=values);self._grid_all_items.append(item)
+        self.grid_filter.set("")
+        self.update_grid_totals()
+
+    def select_all_grid_rows(self,event=None):
+        self.grid.selection_set(self.grid.get_children());return "break"
+
+    def grid_undo(self,event=None):
+        if not self._grid_undo:return "break"
+        self._grid_redo.append(self._grid_snapshot());self._grid_restore(self._grid_undo.pop());self.dirty=True
+        return "break"
+
+    def grid_redo(self,event=None):
+        if not self._grid_redo:return "break"
+        self._grid_undo.append(self._grid_snapshot());self._grid_restore(self._grid_redo.pop());self.dirty=True
+        return "break"
+
     def copy_grid_selection(self,event=None):
         selected=self.grid.selection()
         if selected:
@@ -689,9 +717,9 @@ class KdvApp(tk.Tk):
         selected=self.grid.selection()
         if not selected:return "break"
         rows=[line.split("\t") for line in raw.replace("\r","").split("\n") if line]
+        self._grid_undo.append(self._grid_snapshot());self._grid_redo=[]
         items=getattr(self,"_grid_all_items",[]);start=items.index(selected[0]) if selected[0] in items else 0
-        try:col=max(1,int(self.grid.focus_get().identify_column(self.grid.winfo_pointerx()-self.grid.winfo_rootx())[1:])-1)
-        except Exception:col=1
+        col=getattr(self,"_active_grid_column",1)
         for ri,row in enumerate(rows):
             pos=start+ri
             while pos>=len(items):self.add_grid_row();items=self._grid_all_items
@@ -702,6 +730,7 @@ class KdvApp(tk.Tk):
         self.dirty=True;self.update_grid_totals();return "break"
 
     def clear_grid_cells(self,event=None):
+        self._grid_undo.append(self._grid_snapshot());self._grid_redo=[]
         for item in self.grid.selection():
             vals=list(self.grid.item(item,"values"))
             for col in range(1,11):vals[col]=""
@@ -741,6 +770,8 @@ class KdvApp(tk.Tk):
         item=self.grid.identify_row(event.y);col=self.grid.identify_column(event.x)
         if not item or col=="#1":return
         x,y,w,h=self.grid.bbox(item,col);idx=int(col[1:])-1
+        self._active_grid_column=idx
+        self._grid_undo.append(self._grid_snapshot());self._grid_redo=[]
         old=self.grid.item(item,"values")[idx]
         entry=tk.Entry(self.grid);entry.place(x=x,y=y,width=w,height=h);entry.insert(0,old);entry.focus()
         def commit(_=None):

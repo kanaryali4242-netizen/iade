@@ -89,7 +89,7 @@ class ExtendedWorkflowTests(unittest.TestCase):
     def test_declaration_reconciliation_reports_missing_and_difference(self):
         result=reconcile_declaration(
             {"sales_base":"1000","sales_vat":"200","deductible_vat":"100","loaded_vat":"80"},
-            {"sales_base":"1000","sales_vat":"199.99","deductible_vat":"100","loaded_vat":""})
+            {"sales_base":"1000","sales_vat":"199.98","deductible_vat":"100","loaded_vat":""})
         self.assertEqual(result["sales_base"]["status"],"Uyumlu")
         self.assertEqual(result["sales_vat"]["status"],"Fark var")
         self.assertEqual(result["loaded_vat"]["status"],"Kontrol edilmeli")

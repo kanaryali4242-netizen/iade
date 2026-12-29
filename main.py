@@ -271,6 +271,7 @@ class KdvApp(tk.Tk):
             if choice and not self.save_current_grid(): return False
             self.dirty = False
         for child in self.workspace.winfo_children(): child.destroy()
+        self.grid = None
         self.active_view = None
         return True
 
@@ -501,19 +502,31 @@ class KdvApp(tk.Tk):
 
     def process_import(self,case_id,paths):
         count=0
+        case_rows=self.db.rows("SELECT period_start,period_end FROM refund_cases WHERE id=?",(case_id,))
+        period_start,period_end=(case_rows[0]["period_start"],case_rows[0]["period_end"]) if case_rows else (None,None)
         for p in paths:
             try:
                 data=InvoiceImporter.from_xml(p) if str(p).lower().endswith(".xml") else InvoiceImporter.from_pdf(p)
-                if not data.get("ettn") and not data.get("invoice_no"):
+                normalized=normalize_invoice(data)
+                if not normalized.get("ettn") and not normalized.get("invoice_no"):
                     self.import_log.insert("end",f"İNCELEME GEREKİYOR: {p} — fatura numarası/ETTN okunamadı.\n");continue
-                self.db.execute("""INSERT INTO invoices(case_id,source_file,source_type,ettn,invoice_no,invoice_date,seller_name,seller_tax_id,
-                    description,taxable_amount,vat_amount,payable_total,raw_data,created_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (case_id,data["source_file"],data["source_type"],data.get("ettn",""),data.get("invoice_no",""),
-                     data.get("invoice_date",""),data.get("seller_name",""),data.get("seller_tax_id",""),
-                     data.get("description",""),data.get("taxable_amount",0),data.get("vat_amount",0),
-                     data.get("payable_total",0),data.get("raw_data",""),now_text()))
-                count+=1;self.import_log.insert("end",f"AKTARILDI: {Path(p).name}\n")
+                validation=validate_invoice(normalized,period_start,period_end)
+                self.db.execute("""INSERT INTO invoices(
+                    case_id,source_file,source_type,ettn,invoice_no,invoice_date,seller_name,seller_tax_id,
+                    buyer_name,buyer_tax_id,description,quantity,unit,taxable_amount,vat_rate,vat_amount,
+                    payable_total,raw_data,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (case_id,normalized.get("source_file",""),normalized.get("source_type",""),
+                     normalized.get("ettn",""),normalized.get("invoice_no",""),normalized.get("invoice_date",""),
+                     normalized.get("seller_name",""),normalized.get("seller_tax_id",""),
+                     normalized.get("buyer_name",""),normalized.get("buyer_tax_id",""),
+                     normalized.get("description",""),normalized.get("quantity",""),normalized.get("unit",""),
+                     float(normalized.get("taxable_amount",0)),float(normalized.get("vat_rate",0)),
+                     float(normalized.get("vat_amount",0)),float(normalized.get("payable_total",0)),
+                     normalized.get("raw_data",""),now_text()))
+                count+=1
+                suffix=(" — KONTROL: "+"; ".join(validation)) if validation else ""
+                self.import_log.insert("end",f"AKTARILDI: {Path(p).name}{suffix}\n")
             except sqlite3.IntegrityError:
                 self.import_log.insert("end",f"TEKRAR KAYIT: {Path(p).name}\n")
             except Exception as ex:
@@ -581,16 +594,47 @@ class KdvApp(tk.Tk):
         entry.bind("<Return>",commit);entry.bind("<FocusOut>",commit);entry.bind("<Escape>",lambda e:entry.destroy())
 
     def save_current_grid(self):
-        if not getattr(self,"grid",None) or not self.current_case_id or not self.current_list_type:return True
+        grid=getattr(self,"grid",None)
+        if grid is None or not self.current_case_id or not self.current_list_type:
+            return True
         try:
-            self.db.execute("DELETE FROM list_rows WHERE case_id=? AND list_type=?",(self.current_case_id,self.current_list_type))
-            for item in self.grid.get_children():
-                vals=list(self.grid.item(item,"values"))
-                if not any(clean_text(v) for v in vals[1:]):continue
-                keys=["invoice_no","invoice_date","seller","tax_id","description","base","rate","vat","payable"]
-                data={k:vals[i+1] for i,k in enumerate(keys)}
-                self.db.execute("""INSERT INTO list_rows(case_id,list_type,row_data,internal_note,created_at)
-                    VALUES(?,?,?,?,?)""",(self.current_case_id,self.current_list_type,json.dumps(data,ensure_ascii=False),vals[10],now_text()))
+            if not grid.winfo_exists():
+                return not self.dirty
+            keys=["invoice_no","invoice_date","seller","tax_id","description","base","rate","vat","payable"]
+            retained_ids=[]
+            # One transaction: a failure rolls back every row change. Existing row IDs,
+            # invoice links and review flags are retained instead of delete/reinsert.
+            with self.db.conn:
+                for item in grid.get_children():
+                    vals=list(grid.item(item,"values"))
+                    if not any(clean_text(v) for v in vals[1:]):
+                        continue
+                    data={k:vals[i+1] for i,k in enumerate(keys)}
+                    row_data=json.dumps(data,ensure_ascii=False)
+                    row_id=str(vals[0]).strip()
+                    if row_id.isdigit():
+                        rid=int(row_id)
+                        cur=self.db.conn.execute(
+                            """UPDATE list_rows SET row_data=?,internal_note=?
+                               WHERE id=? AND case_id=? AND list_type=?""",
+                            (row_data,vals[10],rid,self.current_case_id,self.current_list_type))
+                        if cur.rowcount:
+                            retained_ids.append(rid)
+                            continue
+                    cur=self.db.conn.execute(
+                        """INSERT INTO list_rows(case_id,list_type,row_data,internal_note,created_at)
+                           VALUES(?,?,?,?,?)""",
+                        (self.current_case_id,self.current_list_type,row_data,vals[10],now_text()))
+                    retained_ids.append(cur.lastrowid)
+                if retained_ids:
+                    marks=",".join("?" for _ in retained_ids)
+                    self.db.conn.execute(
+                        f"DELETE FROM list_rows WHERE case_id=? AND list_type=? AND id NOT IN ({marks})",
+                        [self.current_case_id,self.current_list_type,*retained_ids])
+                else:
+                    self.db.conn.execute(
+                        "DELETE FROM list_rows WHERE case_id=? AND list_type=?",
+                        (self.current_case_id,self.current_list_type))
             self.dirty=False
             self.status.config(text="Liste kaydedildi  •  "+now_text())
             return True

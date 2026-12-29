@@ -1,451 +1,816 @@
 # -*- coding: utf-8 -*-
-"""KDV İADE ASİSTANI - yerel masaüstü başlangıç uygulaması.
-Python 3.10+ | SQLite | Tkinter
-Bu sürüm: mükellef/dosya arşivi, aylık klasörleme, XML/PDF aktarımı,
-Excel şablon envanteri, düzenlenebilir fatura tablosu ve temel Excel çıktısı.
-Resmî GİB format eşleştirmeleri kullanıcı şablonlarıyla ayrıca doğrulanmalıdır.
+"""
+KDV İADE ASİSTANI
+Local-first Windows desktop application.
+Legal rules are data-driven: no statutory thresholds are hard-coded.
 """
 from __future__ import annotations
-import os, re, sqlite3, shutil, uuid, traceback
-from pathlib import Path
-from datetime import datetime
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
-import xml.etree.ElementTree as ET
 
-APP_DIR = Path(__file__).resolve().parent
-DB_PATH = APP_DIR / "data" / "kdv_iade.db"
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-DEFAULT_ARCHIVE = APP_DIR / "KDV_IADE_ARSIVI"
+import csv
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import threading
+import uuid
+import xml.etree.ElementTree as ET
+from datetime import date, datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+import tkinter as tk
 
 try:
-    from openpyxl import Workbook, load_workbook
-except ImportError:
-    Workbook = load_workbook = None
+    from openpyxl import load_workbook, Workbook
+except Exception:
+    load_workbook = Workbook = None
+
 try:
     from pypdf import PdfReader
-except ImportError:
+except Exception:
     PdfReader = None
 
+APP_NAME = "KDV İADE ASİSTANI"
+APP_VERSION = "0.9.0"
+APP_DIR = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "KDV_Iade_Asistani"
+DB_PATH = APP_DIR / "kdv_iade.db"
+BACKUP_DIR = APP_DIR / "Yedekler"
+APP_DIR.mkdir(parents=True, exist_ok=True)
+BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
-def clean_name(value: str) -> str:
-    value = re.sub(r'[<>:"/\\|?*]', '-', str(value or '').strip())
-    return re.sub(r'\s+', ' ', value)[:90] or 'ISIMSIZ'
+COLORS = {
+    "navy": "#17263c", "navy2": "#223650", "bg": "#f3f5f8",
+    "white": "#ffffff", "text": "#202b3c", "muted": "#697789",
+    "line": "#dce2e9", "accent": "#e28a25", "green": "#23845b",
+    "red": "#c94c4c", "blue": "#3978b8", "soft": "#eef2f6"
+}
 
+def now_text():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-def local_name(tag: str) -> str:
-    return tag.split('}')[-1].lower()
+def clean_text(value):
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value)).strip()
 
+def normalize_tax_id(value):
+    return re.sub(r"\D", "", clean_text(value))
 
-def text_of(node, names):
-    names = {x.lower() for x in names}
-    for child in node.iter():
-        if local_name(child.tag) in names and child.text and child.text.strip():
-            return child.text.strip()
-    return ''
+class Database:
+    def __init__(self, path=DB_PATH):
+        self.path = Path(path)
+        self.conn = sqlite3.connect(str(self.path))
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.create_schema()
 
-
-class Store:
-    def __init__(self):
-        self.db = sqlite3.connect(DB_PATH)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute('PRAGMA foreign_keys=ON')
-        self.init_db()
-
-    def init_db(self):
-        self.db.executescript('''
-        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    def create_schema(self):
+        self.conn.executescript("""
         CREATE TABLE IF NOT EXISTS taxpayers(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, folder_no INTEGER UNIQUE NOT NULL,
-          name TEXT NOT NULL, tax_id TEXT DEFAULT '', tax_office TEXT DEFAULT '',
-          phone TEXT DEFAULT '', created_at TEXT NOT NULL, active INTEGER DEFAULT 1);
-        CREATE TABLE IF NOT EXISTS cases(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, taxpayer_id INTEGER NOT NULL,
-          case_no INTEGER NOT NULL, title TEXT NOT NULL, refund_type TEXT DEFAULT '',
-          start_date TEXT NOT NULL, end_date TEXT NOT NULL, created_at TEXT NOT NULL,
-          folder_path TEXT NOT NULL, FOREIGN KEY(taxpayer_id) REFERENCES taxpayers(id));
+          id INTEGER PRIMARY KEY, folder_no INTEGER UNIQUE, name TEXT NOT NULL,
+          tax_id TEXT NOT NULL, tax_office TEXT DEFAULT '', address TEXT DEFAULT '',
+          phone TEXT DEFAULT '', email TEXT DEFAULT '', notes TEXT DEFAULT '',
+          created_at TEXT NOT NULL, archived INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS refund_cases(
+          id INTEGER PRIMARY KEY, taxpayer_id INTEGER NOT NULL REFERENCES taxpayers(id),
+          title TEXT NOT NULL, refund_type TEXT NOT NULL, period_start TEXT NOT NULL,
+          period_end TEXT NOT NULL, status TEXT DEFAULT 'Hazırlanıyor',
+          archive_path TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS invoices(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL,
-          invoice_date TEXT DEFAULT '', invoice_no TEXT DEFAULT '', ettn TEXT DEFAULT '',
-          seller TEXT DEFAULT '', seller_tax_id TEXT DEFAULT '', buyer TEXT DEFAULT '',
+          id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES refund_cases(id),
+          source_file TEXT DEFAULT '', source_type TEXT DEFAULT 'Manuel',
+          ettn TEXT DEFAULT '', invoice_no TEXT DEFAULT '', invoice_date TEXT DEFAULT '',
+          seller_name TEXT DEFAULT '', seller_tax_id TEXT DEFAULT '',
+          buyer_name TEXT DEFAULT '', buyer_tax_id TEXT DEFAULT '',
           description TEXT DEFAULT '', quantity TEXT DEFAULT '', unit TEXT DEFAULT '',
-          matrah TEXT DEFAULT '', vat_rate TEXT DEFAULT '', vat_amount TEXT DEFAULT '',
-          payable TEXT DEFAULT '', source_file TEXT DEFAULT '', notes TEXT DEFAULT '',
-          active INTEGER DEFAULT 1, created_at TEXT NOT NULL,
-          FOREIGN KEY(case_id) REFERENCES cases(id));
-        CREATE UNIQUE INDEX IF NOT EXISTS ux_invoice_ettn ON invoices(case_id, ettn) WHERE ettn<>'' AND active=1;
+          taxable_amount REAL DEFAULT 0, vat_rate REAL DEFAULT 0,
+          vat_amount REAL DEFAULT 0, payable_total REAL DEFAULT 0,
+          raw_data TEXT DEFAULT '', created_at TEXT NOT NULL,
+          UNIQUE(case_id, ettn), UNIQUE(case_id, invoice_no, seller_tax_id, invoice_date));
+        CREATE TABLE IF NOT EXISTS list_rows(
+          id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES refund_cases(id),
+          list_type TEXT NOT NULL, row_data TEXT NOT NULL, internal_note TEXT DEFAULT '',
+          source_invoice_id INTEGER REFERENCES invoices(id), review_required INTEGER DEFAULT 0,
+          created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS templates(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, file_path TEXT NOT NULL,
-          sheet_name TEXT NOT NULL, header_row INTEGER NOT NULL, headers TEXT NOT NULL,
-          list_type TEXT DEFAULT '', added_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS counter_checks(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL,
-          company TEXT NOT NULL, tax_id TEXT DEFAULT '', contact TEXT DEFAULT '',
-          phone TEXT DEFAULT '', status TEXT DEFAULT 'Bekliyor', next_date TEXT DEFAULT '',
-          FOREIGN KEY(case_id) REFERENCES cases(id));
-        CREATE TABLE IF NOT EXISTS contact_logs(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, check_id INTEGER NOT NULL,
-          contact_date TEXT NOT NULL, note TEXT NOT NULL, result TEXT DEFAULT '',
-          FOREIGN KEY(check_id) REFERENCES counter_checks(id));
-        ''')
-        self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('archive_root',?)", (str(DEFAULT_ARCHIVE),))
-        self.db.commit()
+          id INTEGER PRIMARY KEY, name TEXT NOT NULL, list_type TEXT NOT NULL,
+          file_path TEXT NOT NULL, sheet_name TEXT DEFAULT '', headers_json TEXT DEFAULT '[]',
+          mapping_json TEXT DEFAULT '{}', created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS counterparties(
+          id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES refund_cases(id),
+          taxpayer_id TEXT DEFAULT '', company_name TEXT NOT NULL, contact_name TEXT DEFAULT '',
+          phone TEXT DEFAULT '', email TEXT DEFAULT '', status TEXT DEFAULT 'Bekliyor',
+          scope_status TEXT DEFAULT 'Kontrol edilmeli', scope_reason TEXT DEFAULT '',
+          finding TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS counterpart_events(
+          id INTEGER PRIMARY KEY, counterparty_id INTEGER NOT NULL REFERENCES counterparties(id),
+          event_date TEXT NOT NULL, event_type TEXT NOT NULL, note TEXT DEFAULT '',
+          document_path TEXT DEFAULT '', created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS legal_rules(
+          id INTEGER PRIMARY KEY, title TEXT NOT NULL, refund_type TEXT DEFAULT 'Genel',
+          rule_category TEXT NOT NULL, rule_text TEXT NOT NULL, source_name TEXT DEFAULT '',
+          source_url TEXT DEFAULT '', valid_from TEXT DEFAULT '', valid_to TEXT DEFAULT '',
+          verification_status TEXT DEFAULT 'Doğrulama bekliyor',
+          verified_by TEXT DEFAULT '', verified_at TEXT DEFAULT '', notes TEXT DEFAULT '',
+          created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS audit_log(
+          id INTEGER PRIMARY KEY, entity_type TEXT NOT NULL, entity_id INTEGER,
+          action TEXT NOT NULL, old_value TEXT DEFAULT '', new_value TEXT DEFAULT '',
+          created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        """)
+        self.conn.commit()
 
-    def setting(self, key):
-        r = self.db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
-        return r['value'] if r else ''
+    def execute(self, sql, params=()):
+        cur = self.conn.execute(sql, params)
+        self.conn.commit()
+        return cur
 
-    def set_setting(self, key, value):
-        self.db.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, str(value)))
-        self.db.commit()
+    def rows(self, sql, params=()):
+        return self.conn.execute(sql, params).fetchall()
 
-    def taxpayers(self):
-        return self.db.execute('SELECT * FROM taxpayers WHERE active=1 ORDER BY folder_no').fetchall()
+    def audit(self, entity, entity_id, action, old="", new=""):
+        self.execute("INSERT INTO audit_log(entity_type,entity_id,action,old_value,new_value,created_at) VALUES(?,?,?,?,?,?)",
+                     (entity, entity_id, action, str(old), str(new), now_text()))
 
-    def cases(self, taxpayer_id=None):
-        if taxpayer_id:
-            return self.db.execute('SELECT c.*,t.name taxpayer FROM cases c JOIN taxpayers t ON t.id=c.taxpayer_id WHERE taxpayer_id=? ORDER BY c.id DESC',(taxpayer_id,)).fetchall()
-        return self.db.execute('SELECT c.*,t.name taxpayer FROM cases c JOIN taxpayers t ON t.id=c.taxpayer_id ORDER BY c.id DESC').fetchall()
+    def close(self):
+        self.conn.close()
 
-    def invoices(self, case_id):
-        return self.db.execute('SELECT * FROM invoices WHERE case_id=? AND active=1 ORDER BY id',(case_id,)).fetchall()
+class InvoiceImporter:
+    """Extracts source data conservatively; uncertain mappings remain reviewable."""
+    @staticmethod
+    def from_xml(path):
+        root = ET.parse(path).getroot()
+        def find_text(*names):
+            wanted = {n.lower() for n in names}
+            for el in root.iter():
+                if el.tag.split("}")[-1].lower() in wanted and clean_text(el.text):
+                    return clean_text(el.text)
+            return ""
+        def find_amount(*names):
+            val = find_text(*names)
+            try:
+                return float(val.replace(".", "").replace(",", ".")) if "," in val else float(val or 0)
+            except ValueError:
+                return 0.0
+        return {
+            "source_file": str(path), "source_type": "XML",
+            "ettn": find_text("UUID", "ETTN"), "invoice_no": find_text("ID"),
+            "invoice_date": find_text("IssueDate"), "seller_name": find_text("RegistrationName"),
+            "seller_tax_id": find_text("CompanyID", "VKN", "TCKN"),
+            "description": find_text("Note", "Name"), "taxable_amount": find_amount("TaxExclusiveAmount"),
+            "vat_amount": find_amount("TaxAmount"), "payable_total": find_amount("PayableAmount"),
+            "raw_data": ET.tostring(root, encoding="unicode")[:500000]
+        }
 
+    @staticmethod
+    def from_pdf(path):
+        if PdfReader is None:
+            raise RuntimeError("PDF okumak için pypdf paketi kurulu değil.")
+        reader = PdfReader(str(path))
+        text = "\n".join((p.extract_text() or "") for p in reader.pages)
+        def match(pattern):
+            m = re.search(pattern, text, re.I | re.M)
+            return clean_text(m.group(1)) if m else ""
+        return {
+            "source_file": str(path), "source_type": "PDF",
+            "ettn": match(r"(?:ETTN|UUID)\s*[:：]?\s*([A-F0-9-]{20,})"),
+            "invoice_no": match(r"(?:Fatura\s*No|Belge\s*No)\s*[:：]?\s*([A-Z0-9-]+)"),
+            "invoice_date": match(r"(?:Fatura\s*Tarihi|Düzenlenme\s*Tarihi)\s*[:：]?\s*(\d{2}[./-]\d{2}[./-]\d{4})"),
+            "seller_name": "", "seller_tax_id": "", "description": "",
+            "taxable_amount": 0, "vat_amount": 0, "payable_total": 0,
+            "raw_data": text[:500000]
+        }
 
-class App(tk.Tk):
+class KdvApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('KDV İADE ASİSTANI')
-        self.geometry('1450x850')
-        self.minsize(1100, 650)
-        self.store = Store()
-        self.current_case = None
-        self.current_taxpayer = None
+        self.db = Database()
+        self.title(f"{APP_NAME}  |  {APP_VERSION}")
+        self.geometry("1450x900")
+        self.minsize(1120, 700)
+        self.configure(bg=COLORS["bg"])
+        self.current_case_id = None
+        self.current_list_type = None
+        self.dirty = False
+        self.active_view = None
         self._style()
-        self._build()
-        self.refresh_all()
+        self._build_shell()
+        self.show_dashboard()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _style(self):
-        s=ttk.Style(self)
-        try: s.theme_use('clam')
+        style = ttk.Style(self)
+        try: style.theme_use("clam")
         except Exception: pass
-        self.configure(bg='#17191d')
-        s.configure('TFrame',background='#202329')
-        s.configure('TLabel',background='#202329',foreground='#f0f0f0',font=('Segoe UI',10))
-        s.configure('Header.TLabel',font=('Segoe UI',18,'bold'),foreground='#ffad32')
-        s.configure('TButton',font=('Segoe UI',10),padding=7)
-        s.configure('Treeview',font=('Segoe UI',9),rowheight=27,background='#f4f4f4',fieldbackground='#f4f4f4',foreground='#171717')
-        s.configure('Treeview.Heading',font=('Segoe UI',9,'bold'))
+        style.configure("Treeview", background="white", fieldbackground="white",
+                        foreground=COLORS["text"], rowheight=30, borderwidth=0)
+        style.configure("Treeview.Heading", background="#e9eef4", foreground=COLORS["text"],
+                        font=("Segoe UI", 9, "bold"), padding=8)
+        style.map("Treeview", background=[("selected", "#dce9f7")],
+                  foreground=[("selected", COLORS["text"])])
+        style.configure("TButton", font=("Segoe UI", 9), padding=(10, 7))
+        style.configure("Accent.TButton", background=COLORS["accent"], foreground="white",
+                        font=("Segoe UI", 9, "bold"))
+        style.configure("TEntry", padding=6)
+        style.configure("TCombobox", padding=5)
 
-    def _build(self):
-        top=ttk.Frame(self); top.pack(fill='x',padx=12,pady=10)
-        ttk.Label(top,text='KDV İADE ASİSTANI',style='Header.TLabel').pack(side='left')
-        ttk.Button(top,text='Arşiv klasörünü seç',command=self.choose_archive).pack(side='right',padx=4)
-        ttk.Button(top,text='Yedek al',command=self.backup).pack(side='right',padx=4)
-        body=ttk.Frame(self); body.pack(fill='both',expand=True,padx=12,pady=(0,12))
-        nav=ttk.Frame(body,width=210); nav.pack(side='left',fill='y',padx=(0,10)); nav.pack_propagate(False)
-        for label,cmd in [('Mükellefler',self.show_taxpayers),('İade Dosyaları',self.show_cases),('Fatura Listesi',self.show_invoices),('Karşıt İnceleme',self.show_counter),('Liste Formatları',self.show_templates),('Kontrol Merkezi',self.show_checks)]:
-            ttk.Button(nav,text=label,command=cmd).pack(fill='x',pady=4)
-        self.main=ttk.Frame(body); self.main.pack(side='left',fill='both',expand=True)
-        self.status=tk.StringVar(value='Hazır')
-        ttk.Label(self,textvariable=self.status,anchor='w').pack(fill='x',side='bottom',padx=12,pady=5)
+    def _build_shell(self):
+        self.header = tk.Frame(self, bg=COLORS["navy"], height=66)
+        self.header.pack(fill="x")
+        tk.Label(self.header, text="KDV  /  İADE ASİSTANI", bg=COLORS["navy"],
+                 fg="white", font=("Segoe UI", 17, "bold")).pack(side="left", padx=22, pady=15)
+        tk.Label(self.header, text="YEREL ÇALIŞMA ALANI  •  MEVZUAT ODAKLI",
+                 bg=COLORS["navy"], fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="right", padx=22)
+        self.body = tk.Frame(self, bg=COLORS["bg"])
+        self.body.pack(fill="both", expand=True)
+        self.sidebar = tk.Frame(self.body, bg=COLORS["navy2"], width=235)
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+        self.workspace = tk.Frame(self.body, bg=COLORS["bg"])
+        self.workspace.pack(side="left", fill="both", expand=True)
+        nav = [
+            ("Ana Menü", self.show_dashboard),
+            ("Mükellef Yönetimi", self.show_taxpayers),
+            ("İade Dosyaları", self.show_cases),
+            ("Fatura Aktarma Merkezi", self.show_import),
+            ("İade Listeleri", self.show_lists),
+            ("Karşıt İnceleme Takip", self.show_counterparties),
+            ("Mevzuat ve Kural Kütüphanesi", self.show_rules),
+            ("Kontrol Merkezi", self.show_controls),
+            ("Raporlama / Dışa Aktarım", self.show_reports),
+            ("Yedekleme / Geri Yükleme", self.show_backup),
+        ]
+        for label, command in nav:
+            b = tk.Button(self.sidebar, text=label, command=command, anchor="w",
+                          bg=COLORS["navy2"], fg="white", activebackground="#344b68",
+                          activeforeground="white", relief="flat", padx=18, pady=13,
+                          font=("Segoe UI", 9))
+            b.pack(fill="x", padx=7, pady=2)
+        self.status = tk.Label(self, text=f"Veritabanı: {DB_PATH}", anchor="w",
+                               bg="#e8edf3", fg=COLORS["muted"], padx=12, pady=6,
+                               font=("Segoe UI", 8))
+        self.status.pack(fill="x", side="bottom")
 
-    def clear(self):
-        for w in self.main.winfo_children(): w.destroy()
+    def clear_workspace(self):
+        if self.dirty:
+            choice = messagebox.askyesnocancel("Kaydedilmemiş değişiklikler",
+                "Değişiklikler kaydedilsin mi?\n\nEvet: Kaydet\nHayır: Kaydetmeden kapat\nİptal: İşleme dön")
+            if choice is None: return False
+            if choice: self.save_current_grid()
+            self.dirty = False
+        for child in self.workspace.winfo_children(): child.destroy()
+        self.active_view = None
+        return True
 
-    def heading(self,title,actions=()):
-        bar=ttk.Frame(self.main); bar.pack(fill='x',pady=(0,8))
-        ttk.Label(bar,text=title,style='Header.TLabel').pack(side='left')
-        for label,cmd in actions: ttk.Button(bar,text=label,command=cmd).pack(side='right',padx=3)
+    def page(self, title, subtitle=""):
+        if not self.clear_workspace(): return None
+        top = tk.Frame(self.workspace, bg=COLORS["bg"])
+        top.pack(fill="x", padx=24, pady=(22, 12))
+        tk.Label(top, text=title, bg=COLORS["bg"], fg=COLORS["text"],
+                 font=("Segoe UI", 19, "bold")).pack(anchor="w")
+        if subtitle:
+            tk.Label(top, text=subtitle, bg=COLORS["bg"], fg=COLORS["muted"],
+                     font=("Segoe UI", 9)).pack(anchor="w", pady=(5, 0))
+        content = tk.Frame(self.workspace, bg=COLORS["white"], highlightbackground=COLORS["line"],
+                           highlightthickness=1)
+        content.pack(fill="both", expand=True, padx=24, pady=(0, 22))
+        self.active_view = title
+        return content
 
-    def refresh_all(self): self.show_taxpayers()
+    def card(self, parent, title, value, note=""):
+        frame = tk.Frame(parent, bg="white", highlightbackground=COLORS["line"], highlightthickness=1)
+        tk.Label(frame, text=title.upper(), bg="white", fg=COLORS["muted"],
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=16, pady=(13, 4))
+        tk.Label(frame, text=str(value), bg="white", fg=COLORS["text"],
+                 font=("Segoe UI", 22, "bold")).pack(anchor="w", padx=16)
+        tk.Label(frame, text=note, bg="white", fg=COLORS["muted"],
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(2, 13))
+        return frame
+
+    def show_dashboard(self):
+        c = self.page("Ana Menü", "KDV iade dosyalarınızı, listelerinizi ve inceleme süreçlerinizi tek çalışma alanından yönetin.")
+        if c is None: return
+        stats = [
+            ("Mükellef", self.db.rows("SELECT COUNT(*) n FROM taxpayers WHERE archived=0")[0]["n"], "Aktif kayıt"),
+            ("İade dosyası", self.db.rows("SELECT COUNT(*) n FROM refund_cases")[0]["n"], "Açılmış dosya"),
+            ("Fatura", self.db.rows("SELECT COUNT(*) n FROM invoices")[0]["n"], "Aktarılan / kaydedilen"),
+            ("Karşıt inceleme", self.db.rows("SELECT COUNT(*) n FROM counterparties")[0]["n"], "Takip kaydı"),
+        ]
+        row = tk.Frame(c, bg="white"); row.pack(fill="x", padx=18, pady=18)
+        for title, val, note in stats:
+            self.card(row, title, val, note).pack(side="left", fill="x", expand=True, padx=7)
+        note = tk.Frame(c, bg="#fff8ed", highlightbackground="#f0d7b6", highlightthickness=1)
+        note.pack(fill="x", padx=25, pady=10)
+        tk.Label(note, text="MEVZUAT GÜVENLİĞİ", bg="#fff8ed", fg="#8c5415",
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 4))
+        tk.Label(note, text="Mevzuat kuralları kaynak ve yürürlük tarihiyle kaydedilir. Doğrulanmamış kurallar otomatik uygunluk sonucu üretmez.",
+                 bg="#fff8ed", fg="#654b2d", wraplength=950, justify="left",
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(0, 12))
+        actions = tk.Frame(c, bg="white"); actions.pack(fill="x", padx=25, pady=16)
+        for label, cmd in [("＋ Yeni Mükellef", self.add_taxpayer), ("＋ Yeni İade Dosyası", self.add_case),
+                           ("Fatura Aktar", self.show_import), ("Kontrolleri Aç", self.show_controls)]:
+            ttk.Button(actions, text=label, command=cmd).pack(side="left", padx=5)
+
+    def tree(self, parent, columns, headings, height=16):
+        wrap = tk.Frame(parent, bg="white"); wrap.pack(fill="both", expand=True, padx=14, pady=12)
+        tv = ttk.Treeview(wrap, columns=columns, show="headings", height=height)
+        for col, head in zip(columns, headings):
+            tv.heading(col, text=head); tv.column(col, width=150, minwidth=80, anchor="w")
+        sy = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview)
+        sx = ttk.Scrollbar(wrap, orient="horizontal", command=tv.xview)
+        tv.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        tv.grid(row=0, column=0, sticky="nsew"); sy.grid(row=0, column=1, sticky="ns")
+        sx.grid(row=1, column=0, sticky="ew")
+        wrap.rowconfigure(0, weight=1); wrap.columnconfigure(0, weight=1)
+        return tv
 
     def show_taxpayers(self):
-        self.clear(); self.heading('Mükellefler', [('Yeni mükellef',self.add_taxpayer),('Pasife al',self.deactivate_taxpayer)])
-        cols=('folder_no','name','tax_id','tax_office','phone')
-        self.tax_tree=ttk.Treeview(self.main,columns=cols,show='headings')
-        for c,t,w in [('folder_no','No',65),('name','Mükellef unvanı',360),('tax_id','VKN / TCKN',150),('tax_office','Vergi dairesi',220),('phone','Telefon',150)]: self.tax_tree.heading(c,text=t); self.tax_tree.column(c,width=w)
-        self.tax_tree.pack(fill='both',expand=True)
-        for r in self.store.taxpayers(): self.tax_tree.insert('', 'end', iid=str(r['id']), values=(f"{r['folder_no']:02d}",r['name'],r['tax_id'],r['tax_office'],r['phone']))
-        self.tax_tree.bind('<Double-1>',lambda e:self.show_cases())
+        c = self.page("Mükellef Yönetimi", "Mükellef kartları ve arşiv kayıtları.")
+        if c is None: return
+        bar = tk.Frame(c, bg="white"); bar.pack(fill="x", padx=14, pady=(12, 0))
+        ttk.Button(bar, text="＋ Mükellef Ekle", command=self.add_taxpayer).pack(side="left")
+        ttk.Button(bar, text="Düzenle", command=lambda: self.edit_taxpayer(tv)).pack(side="left", padx=6)
+        ttk.Button(bar, text="Arşivle", command=lambda: self.archive_taxpayer(tv)).pack(side="left")
+        tv = self.tree(c, ("id","name","tax_id","tax_office","phone","folder_no"),
+                       ("ID","Mükellef Ünvanı","VKN / TCKN","Vergi Dairesi","Telefon","Arşiv No"))
+        for r in self.db.rows("SELECT * FROM taxpayers WHERE archived=0 ORDER BY folder_no"):
+            tv.insert("", "end", values=(r["id"],r["name"],r["tax_id"],r["tax_office"],r["phone"],r["folder_no"]))
 
-    def add_taxpayer(self):
-        name=simpledialog.askstring('Yeni mükellef','Mükellef unvanı:',parent=self)
-        if not name or not name.strip(): return
-        tax=simpledialog.askstring('VKN/TCKN','Vergi kimlik / T.C. kimlik numarası:',parent=self) or ''
-        office=simpledialog.askstring('Vergi dairesi','Vergi dairesi:',parent=self) or ''
-        phone=simpledialog.askstring('Telefon','Telefon:',parent=self) or ''
-        root=Path(self.store.setting('archive_root')); root.mkdir(parents=True,exist_ok=True)
-        no=self.store.db.execute('SELECT COALESCE(MAX(folder_no),0)+1 n FROM taxpayers').fetchone()['n']
-        folder=root/f'{no:02d} - {clean_name(name)}'; folder.mkdir(parents=True,exist_ok=False)
-        self.store.db.execute('INSERT INTO taxpayers(folder_no,name,tax_id,tax_office,phone,created_at) VALUES(?,?,?,?,?,?)',(no,name.strip(),tax,office,phone,datetime.now().isoformat(timespec='seconds'))); self.store.db.commit()
-        self.show_taxpayers()
+    def taxpayer_dialog(self, record=None):
+        win = tk.Toplevel(self); win.title("Mükellef Kartı"); win.geometry("520x500"); win.transient(self); win.grab_set()
+        fields = [("Ünvan / Ad Soyad","name"),("VKN / TCKN","tax_id"),("Vergi Dairesi","tax_office"),
+                  ("Adres","address"),("Telefon","phone"),("E-posta","email"),("Not","notes")]
+        entries = {}
+        for label,key in fields:
+            tk.Label(win,text=label,anchor="w").pack(fill="x",padx=18,pady=(9,2))
+            e=tk.Entry(win); e.pack(fill="x",padx=18)
+            if record: e.insert(0,record[key] or "")
+            entries[key]=e
+        def save():
+            data={k:e.get().strip() for k,e in entries.items()}
+            if not data["name"] or not data["tax_id"]:
+                messagebox.showwarning("Eksik bilgi","Ünvan ve VKN/TCKN zorunludur.",parent=win); return
+            taxid=normalize_tax_id(data["tax_id"])
+            if len(taxid) not in (10,11):
+                if not messagebox.askyesno("Kimlik numarası kontrolü","VKN/TCKN 10 veya 11 haneli görünmüyor. Yine de kaydedilsin mi?",parent=win): return
+            if record:
+                old=dict(record)
+                self.db.execute("""UPDATE taxpayers SET name=?,tax_id=?,tax_office=?,address=?,phone=?,email=?,notes=? WHERE id=?""",
+                    (data["name"],taxid,data["tax_office"],data["address"],data["phone"],data["email"],data["notes"],record["id"]))
+                self.db.audit("taxpayer",record["id"],"update",old,data)
+            else:
+                folder=(self.db.rows("SELECT COALESCE(MAX(folder_no),0)+1 n FROM taxpayers")[0]["n"])
+                cur=self.db.execute("""INSERT INTO taxpayers(folder_no,name,tax_id,tax_office,address,phone,email,notes,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?)""",(folder,data["name"],taxid,data["tax_office"],data["address"],data["phone"],data["email"],data["notes"],now_text()))
+                self.db.audit("taxpayer",cur.lastrowid,"create","",data)
+            win.destroy(); self.show_taxpayers()
+        ttk.Button(win,text="Kaydet",command=save,style="Accent.TButton").pack(pady=18)
 
-    def selected_taxpayer(self):
-        if not hasattr(self,'tax_tree'): return None
-        sel=self.tax_tree.selection()
-        if not sel: messagebox.showinfo('Seçim','Önce bir mükellef seç.'); return None
-        return self.store.db.execute('SELECT * FROM taxpayers WHERE id=?',(int(sel[0]),)).fetchone()
-
-    def deactivate_taxpayer(self):
-        r=self.selected_taxpayer()
-        if r and messagebox.askyesno('Onay','Mükellef pasife alınsın mı? Arşiv klasörü silinmez.'):
-            self.store.db.execute('UPDATE taxpayers SET active=0 WHERE id=?',(r['id'],)); self.store.db.commit(); self.show_taxpayers()
+    def add_taxpayer(self): self.taxpayer_dialog()
+    def edit_taxpayer(self,tv):
+        sel=tv.selection()
+        if not sel: return messagebox.showinfo("Seçim","Önce bir mükellef seçin.")
+        rid=tv.item(sel[0],"values")[0]
+        r=self.db.rows("SELECT * FROM taxpayers WHERE id=?",(rid,))
+        if r: self.taxpayer_dialog(r[0])
+    def archive_taxpayer(self,tv):
+        sel=tv.selection()
+        if not sel: return messagebox.showinfo("Seçim","Önce bir mükellef seçin.")
+        rid=tv.item(sel[0],"values")[0]
+        if messagebox.askyesno("Arşivle","Mükellef silinmeyecek, arşivlenecek. Devam edilsin mi?"):
+            self.db.execute("UPDATE taxpayers SET archived=1 WHERE id=?",(rid,)); self.show_taxpayers()
 
     def show_cases(self):
-        self.clear(); self.heading('İade Dosyaları',[('Yeni iade dosyası',self.add_case),('Fatura listesine git',self.show_invoices)])
-        cols=('id','taxpayer','title','refund_type','start_date','end_date','folder_path')
-        self.case_tree=ttk.Treeview(self.main,columns=cols,show='headings')
-        labels=['ID','Mükellef','Dosya adı','İade türü','Başlangıç','Bitiş','Arşiv yolu']; widths=[55,210,230,160,100,100,380]
-        for c,t,w in zip(cols,labels,widths): self.case_tree.heading(c,text=t); self.case_tree.column(c,width=w)
-        self.case_tree.pack(fill='both',expand=True)
-        for r in self.store.cases(): self.case_tree.insert('','end',iid=str(r['id']),values=(r['id'],r['taxpayer'],r['title'],r['refund_type'],r['start_date'],r['end_date'],r['folder_path']))
-        self.case_tree.bind('<<TreeviewSelect>>',self.case_selected)
-
-    def case_selected(self,event=None):
-        if self.case_tree.selection():
-            self.current_case=self.store.db.execute('SELECT * FROM cases WHERE id=?',(int(self.case_tree.selection()[0]),)).fetchone()
-            self.status.set(f"Aktif dosya: {self.current_case['title']}")
+        c=self.page("İade Dosyaları","Her mükellefin her iade dönemi ayrı bir çalışma dosyasıdır.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=(12,0))
+        ttk.Button(bar,text="＋ Yeni İade Dosyası",command=self.add_case).pack(side="left")
+        ttk.Button(bar,text="Dosyayı Aç",command=lambda:self.open_case(tv)).pack(side="left",padx=6)
+        tv=self.tree(c,("id","taxpayer","title","refund_type","period","status"),
+                     ("ID","Mükellef","Dosya","İade Türü","Dönem","Durum"))
+        for r in self.db.rows("""SELECT c.*,t.name taxpayer FROM refund_cases c JOIN taxpayers t ON t.id=c.taxpayer_id ORDER BY c.id DESC"""):
+            tv.insert("","end",values=(r["id"],r["taxpayer"],r["title"],r["refund_type"],r["period_start"]+" / "+r["period_end"],r["status"]))
 
     def add_case(self):
-        rows=self.store.taxpayers()
-        if not rows: messagebox.showwarning('Mükellef yok','Önce mükellef oluştur.'); return
-        win=tk.Toplevel(self); win.title('Yeni iade dosyası'); win.geometry('480x360'); win.transient(self); win.grab_set()
-        ttk.Label(win,text='Mükellef').pack(anchor='w',padx=15,pady=(15,2))
-        names=[f"{r['folder_no']:02d} - {r['name']}" for r in rows]; cb=ttk.Combobox(win,values=names,state='readonly'); cb.current(0); cb.pack(fill='x',padx=15)
-        fields=[]
-        for label,default in [('Dosya adı','2026 6 Aylık İade Dosyası'),('İade türü','İndirimli oran'),('Başlangıç (YYYY-AA-GG)','2026-01-01'),('Bitiş (YYYY-AA-GG)','2026-06-30')]:
-            ttk.Label(win,text=label).pack(anchor='w',padx=15,pady=(8,1)); e=ttk.Entry(win); e.insert(0,default); e.pack(fill='x',padx=15); fields.append(e)
+        taxpayers=self.db.rows("SELECT id,name FROM taxpayers WHERE archived=0 ORDER BY name")
+        if not taxpayers:return messagebox.showinfo("Mükellef gerekli","Önce mükellef kartı oluşturun.")
+        win=tk.Toplevel(self);win.title("Yeni İade Dosyası");win.geometry("500x430");win.transient(self);win.grab_set()
+        tk.Label(win,text="Mükellef").pack(anchor="w",padx=18,pady=(15,2))
+        tvar=tk.StringVar(value=taxpayers[0]["name"]); tmap={r["name"]:r["id"] for r in taxpayers}
+        ttk.Combobox(win,textvariable=tvar,values=list(tmap),state="readonly").pack(fill="x",padx=18)
+        fields={}
+        for label,key,default in [("Dosya adı","title",""),("İade türü","type","İndirimli Oran"),
+                                  ("Dönem başlangıcı (YYYY-AA-GG)","start",date.today().replace(day=1).isoformat()),
+                                  ("Dönem bitişi (YYYY-AA-GG)","end",date.today().isoformat())]:
+            tk.Label(win,text=label).pack(anchor="w",padx=18,pady=(10,2))
+            if key=="type":
+                e=ttk.Combobox(win,values=["İndirimli Oran","İhracat","İhraç Kayıtlı Teslim","Tevkifat","Diğer"],state="readonly")
+                e.set(default)
+            else:
+                e=tk.Entry(win);e.insert(0,default)
+            e.pack(fill="x",padx=18);fields[key]=e
         def save():
             try:
-                title,kind,start,end=[x.get().strip() for x in fields]
-                datetime.strptime(start,'%Y-%m-%d'); datetime.strptime(end,'%Y-%m-%d')
-                if start>end: raise ValueError('Başlangıç tarihi bitişten sonra olamaz.')
-                taxpayer=rows[cb.current()]
-                case_no=self.store.db.execute('SELECT COALESCE(MAX(case_no),0)+1 n FROM cases WHERE taxpayer_id=?',(taxpayer['id'],)).fetchone()['n']
-                root=Path(self.store.setting('archive_root'))
-                taxpayer_folder=root/f"{taxpayer['folder_no']:02d} - {clean_name(taxpayer['name'])}"
-                taxpayer_folder.mkdir(parents=True,exist_ok=True)
-                case_folder=taxpayer_folder/f'{case_no:02d} - {clean_name(title)}'; case_folder.mkdir(parents=True,exist_ok=False)
-                d1=datetime.strptime(start,'%Y-%m-%d'); d2=datetime.strptime(end,'%Y-%m-%d')
-                months=[]; y,m=d1.year,d1.month
-                while (y,m)<=(d2.year,d2.month):
-                    months.append((y,m)); m+=1
-                    if m==13: y+=1; m=1
-                for i,(yy,mm) in enumerate(months,1):
-                    month_name=['','OCAK','ŞUBAT','MART','NİSAN','MAYIS','HAZİRAN','TEMMUZ','AĞUSTOS','EYLÜL','EKİM','KASIM','ARALIK'][mm]
-                    (case_folder/f'{i:02d} - {month_name} {yy}').mkdir(exist_ok=True)
-                self.store.db.execute('INSERT INTO cases(taxpayer_id,case_no,title,refund_type,start_date,end_date,created_at,folder_path) VALUES(?,?,?,?,?,?,?,?)',(taxpayer['id'],case_no,title,kind,start,end,datetime.now().isoformat(timespec='seconds'),str(case_folder))); self.store.db.commit()
-                win.destroy(); self.show_cases()
-            except Exception as ex: messagebox.showerror('Hata',str(ex),parent=win)
-        ttk.Button(win,text='Dosyayı oluştur ve ay klasörlerini hazırla',command=save).pack(pady=18)
+                start=date.fromisoformat(fields["start"].get());end=date.fromisoformat(fields["end"].get())
+                if end<start: raise ValueError()
+            except Exception:
+                return messagebox.showerror("Tarih hatası","Tarihleri YYYY-AA-GG biçiminde girin; bitiş başlangıçtan önce olamaz.",parent=win)
+            title=fields["title"].get().strip() or f"{tvar.get()} - {start:%Y%m}"
+            folder=self.case_archive_folder(tmap[tvar.get()],title,start,end)
+            cur=self.db.execute("""INSERT INTO refund_cases(taxpayer_id,title,refund_type,period_start,period_end,archive_path,created_at)
+                VALUES(?,?,?,?,?,?,?)""",(tmap[tvar.get()],title,fields["type"].get(),start.isoformat(),end.isoformat(),str(folder),now_text()))
+            self.db.audit("refund_case",cur.lastrowid,"create","",title)
+            win.destroy();self.show_cases()
+        ttk.Button(win,text="Dosyayı Oluştur",command=save,style="Accent.TButton").pack(pady=18)
 
-    def require_case(self):
-        if self.current_case: return self.current_case
-        if hasattr(self,'case_tree') and self.case_tree.selection(): self.case_selected()
-        if not self.current_case:
-            messagebox.showinfo('İade dosyası seç','Önce İade Dosyaları bölümünden bir dosya seç.'); return None
-        return self.current_case
+    def case_archive_folder(self,taxpayer_id,title,start,end):
+        root=Path(self.db.rows("SELECT value FROM app_settings WHERE key='archive_root'")[0]["value"]) if self.db.rows("SELECT value FROM app_settings WHERE key='archive_root'") else APP_DIR/"Arsiv"
+        t=self.db.rows("SELECT * FROM taxpayers WHERE id=?",(taxpayer_id,))[0]
+        safe=re.sub(r'[<>:"/\\\\|?*]','_',title).strip()[:80]
+        folder=root/f'{t["folder_no"]:02d} - {t["name"]}'/f'{start:%Y%m%d}_{end:%Y%m%d} - {safe}'
+        folder.mkdir(parents=True,exist_ok=True)
+        months=[]
+        cursor=date(start.year,start.month,1)
+        while cursor<=end:
+            months.append(cursor)
+            cursor=date(cursor.year+1,1,1) if cursor.month==12 else date(cursor.year,cursor.month+1,1)
+        for i,m in enumerate(months,1):
+            month_folder=folder/f"{i:02d} - {m.strftime('%B %Y').upper()}"
+            month_folder.mkdir(exist_ok=True)
+        return folder
 
-    def show_invoices(self):
-        self.clear(); self.heading('Fatura Listesi',[('XML/PDF klasörü aktar',self.import_folder),('Satır ekle',self.add_invoice),('Seçili satırı sil',self.delete_invoice),('Excel dışa aktar',self.export_invoices)])
-        cases=self.store.cases()
-        bar=ttk.Frame(self.main); bar.pack(fill='x',pady=4)
-        self.case_combo=ttk.Combobox(bar,state='readonly',width=90,values=[f"{r['id']} | {r['taxpayer']} | {r['title']}" for r in cases]); self.case_rows=cases
-        if cases:
-            idx=next((i for i,r in enumerate(cases) if self.current_case and r['id']==self.current_case['id']),0); self.case_combo.current(idx); self.current_case=cases[idx]
-        self.case_combo.pack(side='left'); self.case_combo.bind('<<ComboboxSelected>>',self.change_case)
-        cols=('invoice_date','invoice_no','ettn','seller','seller_tax_id','description','matrah','vat_rate','vat_amount','payable','notes')
-        self.inv_tree=ttk.Treeview(self.main,columns=cols,show='headings')
-        titles=['Tarih','Fatura No','ETTN','Satıcı','VKN/TCKN','Mal/Hizmet Açıklaması','Matrah','KDV %','KDV Tutarı','Ödenecek Tutar','Karalama / Not']
-        widths=[95,145,210,190,110,330,100,65,100,110,180]
-        for c,t,w in zip(cols,titles,widths): self.inv_tree.heading(c,text=t); self.inv_tree.column(c,width=w,stretch=True)
-        self.inv_tree.pack(fill='both',expand=True)
-        self.inv_tree.bind('<Double-1>',self.edit_cell)
-        self.refresh_invoices()
-        ttk.Label(self.main,text='Not: “Karalama / Not” uygulama içinde tutulur; resmî Excel çıktısına aktarılmaz.').pack(anchor='w',pady=5)
+    def open_case(self,tv):
+        sel=tv.selection()
+        if not sel:return messagebox.showinfo("Seçim","Önce bir iade dosyası seçin.")
+        self.current_case_id=int(tv.item(sel[0],"values")[0])
+        self.show_case_workspace()
 
-    def change_case(self,event=None):
-        i=self.case_combo.current()
-        if i>=0: self.current_case=self.case_rows[i]; self.refresh_invoices()
+    def show_case_workspace(self):
+        c=self.page("İade Dosyası Çalışma Alanı",f"Dosya no: {self.current_case_id}")
+        if c is None:return
+        r=self.db.rows("SELECT c.*,t.name taxpayer FROM refund_cases c JOIN taxpayers t ON t.id=c.taxpayer_id WHERE c.id=?",(self.current_case_id,))[0]
+        tk.Label(c,text=f'{r["taxpayer"]}  •  {r["refund_type"]}  •  {r["period_start"]} / {r["period_end"]}',
+                 bg="white",fg=COLORS["text"],font=("Segoe UI",12,"bold")).pack(anchor="w",padx=18,pady=16)
+        for label,cmd in [("Faturaları Gör",self.show_import),("İndirilecek KDV",lambda:self.open_list("İndirilecek KDV")),
+                          ("Yüklenilen KDV",lambda:self.open_list("Yüklenilen KDV")),
+                          ("Satış Fatura Listesi",lambda:self.open_list("Satış Fatura Listesi")),
+                          ("Karşıt İncelemeler",self.show_counterparties),("Kontroller",self.show_controls)]:
+            ttk.Button(c,text=label,command=cmd).pack(anchor="w",padx=18,pady=5)
 
-    def refresh_invoices(self):
-        if not hasattr(self,'inv_tree'): return
-        self.inv_tree.delete(*self.inv_tree.get_children())
-        if not self.current_case: return
-        for r in self.store.invoices(self.current_case['id']):
-            self.inv_tree.insert('','end',iid=str(r['id']),values=tuple(r[c] or '' for c in ('invoice_date','invoice_no','ettn','seller','seller_tax_id','description','matrah','vat_rate','vat_amount','payable','notes')))
+    def case_selector(self,parent):
+        cases=self.db.rows("""SELECT c.id,t.name||' | '||c.title label FROM refund_cases c JOIN taxpayers t ON t.id=c.taxpayer_id ORDER BY c.id DESC""")
+        if not cases: return None,None
+        var=tk.StringVar(value=cases[0]["label"]); mp={r["label"]:r["id"] for r in cases}
+        ttk.Combobox(parent,textvariable=var,values=list(mp),state="readonly",width=55).pack(side="left",padx=6)
+        return var,mp
 
-    def add_invoice(self):
-        case=self.require_case()
-        if not case: return
-        self.store.db.execute('INSERT INTO invoices(case_id,created_at) VALUES(?,?)',(case['id'],datetime.now().isoformat(timespec='seconds'))); self.store.db.commit(); self.refresh_invoices()
+    def show_import(self):
+        c=self.page("Fatura Aktarma Merkezi","XML ve metin tabanlı PDF dosyalarını klasörden toplu aktarın. Taranmış PDF'ler OCR gerektirir ve otomatik okunmuş sayılmaz.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=14)
+        tk.Label(bar,text="İade dosyası:",bg="white").pack(side="left")
+        var,mp=self.case_selector(bar)
+        if not mp:return tk.Label(c,text="Önce bir iade dosyası oluşturun.",bg="white").pack(pady=30)
+        ttk.Button(bar,text="Klasör Seç ve Tara",command=lambda:self.import_folder(mp[var.get()])).pack(side="left",padx=8)
+        ttk.Button(bar,text="Tek PDF / XML",command=lambda:self.import_files(mp[var.get()])).pack(side="left")
+        self.import_log=tk.Text(c,height=22,wrap="word",font=("Consolas",9),bg="#fbfcfd",relief="flat")
+        self.import_log.pack(fill="both",expand=True,padx=14,pady=(0,14))
+        self.import_log.insert("end","Aktarım sonuçları burada listelenir.\nAynı ETTN veya aynı fatura kimliği tekrar kaydedilmez.\n")
 
-    def edit_cell(self,event):
-        item=self.inv_tree.identify_row(event.y); col=self.inv_tree.identify_column(event.x)
-        if not item or not col: return
-        idx=int(col[1:])-1; columns=('invoice_date','invoice_no','ettn','seller','seller_tax_id','description','matrah','vat_rate','vat_amount','payable','notes')
-        old=self.inv_tree.item(item,'values')[idx]
-        value=simpledialog.askstring('Hücreyi düzenle',f'{self.inv_tree.heading(col,"text")}:',initialvalue=old,parent=self)
-        if value is None: return
-        try:
-            self.store.db.execute(f'UPDATE invoices SET {columns[idx]}=? WHERE id=?',(value,int(item))); self.store.db.commit(); self.refresh_invoices()
-        except sqlite3.IntegrityError: messagebox.showwarning('Mükerrer ETTN','Bu ETTN aynı dosyada zaten kayıtlı.')
+    def import_files(self,case_id):
+        paths=filedialog.askopenfilenames(title="Fatura dosyalarını seç",filetypes=[("Fatura dosyaları","*.xml *.pdf"),("Tümü","*.*")])
+        if paths:self.process_import(case_id,paths)
 
-    def delete_invoice(self):
-        if not hasattr(self,'inv_tree') or not self.inv_tree.selection(): return
-        if messagebox.askyesno('Onay','Seçili fatura satırı arşivlenecek. Devam edilsin mi?'):
-            self.store.db.execute('UPDATE invoices SET active=0 WHERE id=?',(int(self.inv_tree.selection()[0]),)); self.store.db.commit(); self.refresh_invoices()
-
-    def import_folder(self):
-        case=self.require_case()
-        if not case: return
-        folder=filedialog.askdirectory(title='XML/PDF faturaların bulunduğu klasörü seç')
-        if not folder: return
-        files=[p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in ('.xml','.pdf')]
-        if not files: messagebox.showinfo('Dosya bulunamadı','Seçilen klasörde XML veya PDF bulunamadı.'); return
-        added=duplicates=errors=0
-        for p in files:
-            try:
-                data=self.parse_xml(p) if p.suffix.lower()=='.xml' else self.parse_pdf(p)
-                data['case_id']=case['id']; data['source_file']=str(p); data['created_at']=datetime.now().isoformat(timespec='seconds')
-                if data.get('ettn') and self.store.db.execute('SELECT id FROM invoices WHERE case_id=? AND ettn=? AND active=1',(case['id'],data['ettn'])).fetchone(): duplicates+=1; continue
-                keys=['case_id','invoice_date','invoice_no','ettn','seller','seller_tax_id','buyer','description','quantity','unit','matrah','vat_rate','vat_amount','payable','source_file','created_at']
-                self.store.db.execute(f"INSERT INTO invoices({','.join(keys)}) VALUES({','.join('?' for _ in keys)})",tuple(data.get(k,'') for k in keys)); added+=1
-            except Exception: errors+=1
-        self.store.db.commit(); self.refresh_invoices()
-        messagebox.showinfo('Aktarım tamamlandı',f'Eklenen: {added}\nMükerrer atlanan: {duplicates}\nHatalı/okunamayan: {errors}')
-
-    def parse_xml(self,p):
-        root=ET.parse(p).getroot()
-        date=text_of(root,['IssueDate','issueDate']); no=text_of(root,['ID','InvoiceNumber']); ettn=text_of(root,['UUID'])
-        seller_node=next((x for x in root.iter() if local_name(x.tag)=='accountingSupplierParty'),root)
-        seller=text_of(seller_node,['RegistrationName','Name']); tax=text_of(seller_node,['CompanyID','ID'])
-        buyer_node=next((x for x in root.iter() if local_name(x.tag)=='accountingCustomerParty'),root)
-        buyer=text_of(buyer_node,['RegistrationName','Name'])
-        descriptions=[]; qty=[]; units=[]; amounts=[]
-        for line in [x for x in root.iter() if local_name(x.tag)=='invoiceline']:
-            descriptions.append(text_of(line,['Name','Description'])); qty.append(text_of(line,['InvoicedQuantity'])); units.append(text_of(line,['unitCode'])); amounts.append(text_of(line,['LineExtensionAmount']))
-        desc=' | '.join(x for x in descriptions if x)
-        matrah=text_of(root,['TaxExclusiveAmount']); vat=text_of(root,['TaxAmount']); payable=text_of(root,['PayableAmount'])
-        rate=text_of(root,['Percent'])
-        return {'invoice_date':date,'invoice_no':no,'ettn':ettn,'seller':seller,'seller_tax_id':tax,'buyer':buyer,'description':desc,'quantity':' | '.join(qty),'unit':' | '.join(units),'matrah':matrah or ' | '.join(amounts),'vat_rate':rate,'vat_amount':vat,'payable':payable}
-
-    def parse_pdf(self,p):
-        if PdfReader is None: raise RuntimeError('PDF aktarımı için pypdf kurulu değil. requirements.txt dosyasını yükleyip pip install -r requirements.txt çalıştır.')
-        reader=PdfReader(str(p)); txt='\n'.join(page.extract_text() or '' for page in reader.pages)
-        def find(pattern):
-            m=re.search(pattern,txt,re.I|re.M); return m.group(1).strip() if m else ''
-        return {'invoice_date':find(r'(?:Fatura Tarihi|Düzenlenme Tarihi)\s*[: ]+([^\n]+)'),
-                'invoice_no':find(r'(?:Fatura No|Belge No)\s*[: ]+([^\n]+)'),
-                'ettn':find(r'ETTN\s*[: ]+([0-9a-fA-F-]{20,})'),
-                'seller':find(r'(?:Satıcı|Düzenleyen)\s*[: ]+([^\n]+)'),
-                'seller_tax_id':find(r'(?:VKN|TCKN)\s*[: ]+(\d{10,11})'),
-                'description':' '.join(txt.split())[:1200],
-                'matrah':find(r'(?:Mal Hizmet Toplam Tutarı|Vergi Hariç Tutar)\s*[: ]+([\d.,]+)'),
-                'vat_amount':find(r'(?:Hesaplanan KDV|KDV Tutarı)\s*[: ]+([\d.,]+)'),
-                'payable':find(r'(?:Ödenecek Tutar|Vergiler Dahil Toplam Tutar)\s*[: ]+([\d.,]+)')}
-
-    def export_invoices(self):
-        case=self.require_case()
-        if not case: return
-        if Workbook is None: messagebox.showerror('Eksik paket','Excel için openpyxl kurulu değil.'); return
-        path=filedialog.asksaveasfilename(defaultextension='.xlsx',initialfile='Fatura_Listesi.xlsx',filetypes=[('Excel','*.xlsx')])
-        if not path: return
-        wb=Workbook(); ws=wb.active; ws.title='Fatura Listesi'
-        headers=['Fatura Tarihi','Fatura No','ETTN','Satıcı','VKN/TCKN','Alıcı','Mal/Hizmet Açıklaması','Miktar','Birim','Matrah','KDV Oranı','KDV Tutarı','Ödenecek Tutar']
-        ws.append(headers)
-        for r in self.store.invoices(case['id']): ws.append([r['invoice_date'],r['invoice_no'],r['ettn'],r['seller'],r['seller_tax_id'],r['buyer'],r['description'],r['quantity'],r['unit'],r['matrah'],r['vat_rate'],r['vat_amount'],r['payable']])
-        for col in ws.columns:
-            letter=col[0].column_letter; ws.column_dimensions[letter].width=min(45,max(13,max(len(str(c.value or '')) for c in col)+2))
-        wb.save(path); messagebox.showinfo('Dışa aktarıldı',f'Excel dosyası oluşturuldu:\n{path}')
-
-    def show_templates(self):
-        self.clear(); self.heading('Liste Formatları Kütüphanesi',[('Excel şablonu tanıt',self.add_template)])
-        cols=('id','name','sheet_name','header_row','list_type','file_path')
-        tree=ttk.Treeview(self.main,columns=cols,show='headings')
-        for c,t,w in [('id','ID',50),('name','Şablon',240),('sheet_name','Sayfa',160),('header_row','Başlık satırı',100),('list_type','Liste türü',170),('file_path','Dosya yolu',500)]: tree.heading(c,text=t); tree.column(c,width=w)
-        tree.pack(fill='both',expand=True)
-        for r in self.store.db.execute('SELECT * FROM templates ORDER BY id'): tree.insert('','end',values=(r['id'],r['name'],r['sheet_name'],r['header_row'],r['list_type'],r['file_path']))
-        ttk.Label(self.main,text='Bu bölüm yüklenen çalışma kitaplarının sayfa ve başlıklarını kaydeder. Otomatik kolon eşleştirmesi ve resmî şablona güvenli yazım sonraki doğrulama aşamasıdır.').pack(anchor='w',pady=8)
-
-    def add_template(self):
-        if load_workbook is None: messagebox.showerror('Eksik paket','openpyxl kurulu değil.'); return
-        path=filedialog.askopenfilename(filetypes=[('Excel dosyaları','*.xlsx *.xlsm')])
-        if not path: return
-        try:
-            wb=load_workbook(path,read_only=True,data_only=True)
-            options=[]
-            for ws in wb.worksheets:
-                best_row=1; best=[]
-                for row in ws.iter_rows(min_row=1,max_row=min(ws.max_row,40),values_only=True):
-                    vals=[str(v).strip() for v in row if v is not None and str(v).strip()]
-                    if len(vals)>len(best): best=vals; best_row=ws._current_row
-                options.append((ws.title,best_row,best))
-            wb.close()
-            win=tk.Toplevel(self); win.title('Şablonu tanıt'); win.geometry('560x360'); win.transient(self); win.grab_set()
-            ttk.Label(win,text='Şablon adı').pack(anchor='w',padx=12,pady=(12,2)); en=ttk.Entry(win); en.insert(0,Path(path).stem); en.pack(fill='x',padx=12)
-            ttk.Label(win,text='Liste türü (ör. İndirilecek KDV)').pack(anchor='w',padx=12,pady=(8,2)); typ=ttk.Entry(win); typ.pack(fill='x',padx=12)
-            ttk.Label(win,text='Sayfa / başlık satırı').pack(anchor='w',padx=12,pady=(8,2)); cb=ttk.Combobox(win,state='readonly',values=[f'{a[0]} | Satır {a[1]}' for a in options]); cb.current(0); cb.pack(fill='x',padx=12)
-            preview=tk.Text(win,height=7); preview.pack(fill='both',expand=True,padx=12,pady=8); preview.insert('1.0','Başlıklar: '+ ' | '.join(options[0][2])); preview.configure(state='disabled')
-            def save():
-                i=cb.current(); sheet,row,headers=options[i]
-                self.store.db.execute('INSERT INTO templates(name,file_path,sheet_name,header_row,headers,list_type,added_at) VALUES(?,?,?,?,?,?,?)',(en.get().strip(),path,sheet,row,'\n'.join(headers),typ.get().strip(),datetime.now().isoformat(timespec='seconds'))); self.store.db.commit(); win.destroy(); self.show_templates()
-            ttk.Button(win,text='Şablonu kaydet',command=save).pack(pady=(0,10))
-        except Exception as ex: messagebox.showerror('Şablon okunamadı',str(ex))
-
-    def show_counter(self):
-        self.clear(); self.heading('Karşıt İnceleme Takip Merkezi',[('Yeni takip kaydı',self.add_counter),('Görüşme ekle',self.add_contact_log)])
-        tree=ttk.Treeview(self.main,columns=('id','company','tax_id','contact','phone','status','next_date'),show='headings')
-        for c,t,w in [('id','ID',45),('company','Firma',300),('tax_id','VKN/TCKN',130),('contact','İrtibat',160),('phone','Telefon',130),('status','Durum',180),('next_date','Sonraki takip',120)]: tree.heading(c,text=t); tree.column(c,width=w)
-        tree.pack(fill='both',expand=True); self.counter_tree=tree
-        for r in self.store.db.execute('SELECT cc.*,c.title FROM counter_checks cc JOIN cases c ON c.id=cc.case_id ORDER BY cc.id DESC'): tree.insert('','end',iid=str(r['id']),values=(r['id'],r['company'],r['tax_id'],r['contact'],r['phone'],r['status'],r['next_date']))
-
-    def add_counter(self):
-        case=self.require_case()
-        if not case: return
-        company=simpledialog.askstring('Karşıt inceleme','Firma unvanı:',parent=self)
-        if not company: return
-        tax=simpledialog.askstring('VKN/TCKN','VKN/TCKN:',parent=self) or ''
-        contact=simpledialog.askstring('İrtibat','İrtibat kişisi:',parent=self) or ''
-        phone=simpledialog.askstring('Telefon','Telefon:',parent=self) or ''
-        self.store.db.execute('INSERT INTO counter_checks(case_id,company,tax_id,contact,phone) VALUES(?,?,?,?,?)',(case['id'],company,tax,contact,phone)); self.store.db.commit(); self.show_counter()
-
-    def add_contact_log(self):
-        if not hasattr(self,'counter_tree') or not self.counter_tree.selection(): messagebox.showinfo('Seçim','Önce takip kaydı seç.'); return
-        note=simpledialog.askstring('Görüşme notu','Görüşme notu:',parent=self)
-        if not note: return
-        result=simpledialog.askstring('Sonuç','Görüşme sonucu:',parent=self) or ''
-        cid=int(self.counter_tree.selection()[0])
-        self.store.db.execute('INSERT INTO contact_logs(check_id,contact_date,note,result) VALUES(?,?,?,?)',(cid,datetime.now().strftime('%Y-%m-%d %H:%M'),note,result))
-        status=simpledialog.askstring('Durum','Yeni durum (Bekliyor/Görüşüldü/Evrak Bekleniyor/Evrak Alındı/Tamamlandı):',parent=self) or 'Görüşüldü'
-        self.store.db.execute('UPDATE counter_checks SET status=? WHERE id=?',(status,cid)); self.store.db.commit(); self.show_counter()
-
-    def show_checks(self):
-        self.clear(); self.heading('Kontrol Merkezi')
-        ttk.Label(self.main,text='Bu başlangıç sürümünde otomatik yasal uygunluk kararı verilmez. Eksik alan, mükerrer ETTN ve dönem kontrolleri; GİB şablonları ve ilgili yılın mevzuatı doğrulanarak genişletilecektir.',wraplength=900).pack(anchor='w',pady=10)
-        for r in self.store.cases():
-            count=self.store.db.execute('SELECT COUNT(*) n FROM invoices WHERE case_id=? AND active=1',(r['id'],)).fetchone()['n']
-            ttk.Label(self.main,text=f"{r['taxpayer']} / {r['title']} — {count} aktif fatura").pack(anchor='w',pady=3)
-
-    def choose_archive(self):
-        folder=filedialog.askdirectory(title='KDV iade arşiv ana klasörünü seç')
+    def import_folder(self,case_id):
+        folder=filedialog.askdirectory(title="Faturaların bulunduğu klasörü seç")
         if folder:
-            Path(folder).mkdir(parents=True,exist_ok=True); self.store.set_setting('archive_root',folder)
-            messagebox.showinfo('Arşiv konumu',f'Arşiv ana klasörü:\n{folder}')
+            paths=list(Path(folder).rglob("*.xml"))+list(Path(folder).rglob("*.pdf"))
+            self.process_import(case_id,paths)
+
+    def process_import(self,case_id,paths):
+        count=0
+        for p in paths:
+            try:
+                data=InvoiceImporter.from_xml(p) if str(p).lower().endswith(".xml") else InvoiceImporter.from_pdf(p)
+                if not data.get("ettn") and not data.get("invoice_no"):
+                    self.import_log.insert("end",f"İNCELEME GEREKİYOR: {p} — fatura numarası/ETTN okunamadı.\n");continue
+                self.db.execute("""INSERT INTO invoices(case_id,source_file,source_type,ettn,invoice_no,invoice_date,seller_name,seller_tax_id,
+                    description,taxable_amount,vat_amount,payable_total,raw_data,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (case_id,data["source_file"],data["source_type"],data.get("ettn",""),data.get("invoice_no",""),
+                     data.get("invoice_date",""),data.get("seller_name",""),data.get("seller_tax_id",""),
+                     data.get("description",""),data.get("taxable_amount",0),data.get("vat_amount",0),
+                     data.get("payable_total",0),data.get("raw_data",""),now_text()))
+                count+=1;self.import_log.insert("end",f"AKTARILDI: {Path(p).name}\n")
+            except sqlite3.IntegrityError:
+                self.import_log.insert("end",f"TEKRAR KAYIT: {Path(p).name}\n")
+            except Exception as ex:
+                self.import_log.insert("end",f"HATA: {Path(p).name} — {ex}\n")
+            self.import_log.see("end");self.update_idletasks()
+        self.import_log.insert("end",f"\nİşlem tamamlandı. Yeni kayıt: {count}\n")
+
+    LIST_TYPES=["Satış Fatura Listesi","İndirilecek KDV","Yüklenilen KDV","İhraç Kayıtlı Satış Listesi","Gümrük Beyannameleri","Diğer İade Listeleri"]
+    def show_lists(self):
+        c=self.page("İade Listeleri","Önce iade dosyasını, ardından çalışacağınız listeyi seçin.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=14)
+        tk.Label(bar,text="İade dosyası:",bg="white").pack(side="left)
+        var,mp=self.case_selector(bar)
+        if not mp:return tk.Label(c,text="Önce iade dosyası oluşturun.",bg="white").pack(pady=30)
+        ttk.Button(bar,text="Listeyi Aç",command=lambda:self.open_list(self.list_var.get(),mp[var.get()])).pack(side="left",padx=6)
+        self.list_var=tk.StringVar(value=self.LIST_TYPES[1])
+        ttk.Combobox(c,textvariable=self.list_var,values=self.LIST_TYPES,state="readonly",width=45).pack(anchor="w",padx=20)
+        tk.Label(c,text="Liste tablosu, seçimden sonra çalışma alanını kaplayacak şekilde açılır.",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=20,pady=12)
+
+    def open_list(self,list_type,case_id=None):
+        if case_id:self.current_case_id=case_id
+        if not self.current_case_id:return messagebox.showinfo("Dosya seçin","Önce bir iade dosyası seçin.")
+        self.current_list_type=list_type
+        c=self.page(list_type,"Çift tıklayarak hücreyi düzenleyin. İç not alanı resmî Excel çıktısına aktarılmaz.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=12,pady=10)
+        ttk.Button(bar,text="＋ Satır Ekle",command=self.add_grid_row).pack(side="left")
+        ttk.Button(bar,text="Satırı Sil",command=self.delete_grid_row).pack(side="left",padx=5)
+        ttk.Button(bar,text="Kaydet",command=self.save_current_grid,style="Accent.TButton").pack(side="left",padx=5)
+        ttk.Button(bar,text="Excel Şablonu Yükle",command=self.load_template).pack(side="left",padx=5)
+        ttk.Button(bar,text="Excel'e Aktar",command=self.export_list).pack(side="left",padx=5)
+        columns=("id","invoice_no","invoice_date","seller","tax_id","description","base","rate","vat","payable","internal_note")
+        headings=("Kayıt","Fatura No","Tarih","Satıcı","VKN/TCKN","Açıklama","Matrah","KDV %","KDV","Ödenecek","Karalama / Not")
+        self.grid=self.tree(c,columns,headings,height=24)
+        self.grid.bind("<Double-1>",self.edit_grid_cell)
+        self.grid_rows=[]
+        for r in self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,list_type)):
+            d=json.loads(r["row_data"])
+            vals=[r["id"]]+[d.get(k,"") for k in columns[1:-1]]+[r["internal_note"]]
+            self.grid.insert("","end",values=vals)
+            self.grid_rows.append((r["id"],d,r["internal_note"]))
+        self.dirty=False
+
+    def add_grid_row(self):
+        vals=["YENİ","","","","","","","","","",""]
+        self.grid.insert("","end",values=vals);self.dirty=True
+
+    def delete_grid_row(self):
+        sel=self.grid.selection()
+        if not sel:return
+        if messagebox.askyesno("Satır sil","Seçili satır silinsin mi?"):
+            for item in sel:self.grid.delete(item)
+            self.dirty=True
+
+    def edit_grid_cell(self,event):
+        item=self.grid.identify_row(event.y);col=self.grid.identify_column(event.x)
+        if not item or col=="#1":return
+        x,y,w,h=self.grid.bbox(item,col);idx=int(col[1:])-1
+        old=self.grid.item(item,"values")[idx]
+        entry=tk.Entry(self.grid);entry.place(x=x,y=y,width=w,height=h);entry.insert(0,old);entry.focus()
+        def commit(_=None):
+            values=list(self.grid.item(item,"values"));values[idx]=entry.get()
+            self.grid.item(item,values=values);entry.destroy();self.dirty=True
+        entry.bind("<Return>",commit);entry.bind("<FocusOut>",commit);entry.bind("<Escape>",lambda e:entry.destroy())
+
+    def save_current_grid(self):
+        if not getattr(self,"grid",None) or not self.current_case_id or not self.current_list_type:return True
+        try:
+            self.db.execute("DELETE FROM list_rows WHERE case_id=? AND list_type=?",(self.current_case_id,self.current_list_type))
+            for item in self.grid.get_children():
+                vals=list(self.grid.item(item,"values"))
+                if not any(clean_text(v) for v in vals[1:]):continue
+                keys=["invoice_no","invoice_date","seller","tax_id","description","base","rate","vat","payable"]
+                data={k:vals[i+1] for i,k in enumerate(keys)}
+                self.db.execute("""INSERT INTO list_rows(case_id,list_type,row_data,internal_note,created_at)
+                    VALUES(?,?,?,?,?)""",(self.current_case_id,self.current_list_type,json.dumps(data,ensure_ascii=False),vals[10],now_text()))
+            self.dirty=False
+            self.status.config(text="Liste kaydedildi  •  "+now_text())
+            return True
+        except Exception as ex:
+            messagebox.showerror("Kayıt hatası",f"Değişiklikler kaydedilemedi. Ekran açık bırakıldı.\n{ex}")
+            return False
+
+    def load_template(self):
+        if load_workbook is None:return messagebox.showerror("Eksik paket","openpyxl kurulu değil.")
+        path=filedialog.askopenfilename(filetypes=[("Excel","*.xlsx *.xlsm")])
+        if not path:return
+        try:
+            wb=load_workbook(path,read_only=True,data_only=False)
+            sheets=[]
+            for ws in wb.worksheets:
+                headers=[clean_text(c) for c in next(ws.iter_rows(min_row=1,max_row=1,values_only=True),())]
+                sheets.append((ws.title,headers))
+            wb.close()
+            if not sheets:return
+            sheet,headers=sheets[0]
+            if len(sheets)>1:
+                choice=simpledialog.askstring("Sayfa seçimi","Bulunan sayfalar:\n"+"\n".join(s[0] for s in sheets)+"\n\nKullanılacak sayfanın adını yazın:",initialvalue=sheet,parent=self)
+                if choice and choice in [s[0] for s in sheets]:sheet=choice;headers=dict(sheets)[sheet]
+            self.db.execute("INSERT INTO templates(name,list_type,file_path,sheet_name,headers_json,created_at) VALUES(?,?,?,?,?,?)",
+                (Path(path).name,self.current_list_type,path,sheet,json.dumps(headers,ensure_ascii=False),now_text()))
+            messagebox.showinfo("Şablon kaydedildi",f"Şablon yapısı kaydedildi.\nSayfa: {sheet}\nSütun sayısı: {len(headers)}\n\nAlan eşleştirmesi dışa aktarma öncesinde doğrulanmalıdır.")
+        except Exception as ex:messagebox.showerror("Şablon okunamadı",str(ex))
+
+    def export_list(self):
+        if not self.save_current_grid():return
+        if load_workbook is None:return messagebox.showerror("Eksik paket","openpyxl kurulu değil.")
+        templates=self.db.rows("SELECT * FROM templates WHERE list_type=? ORDER BY id DESC",(self.current_list_type,))
+        if not templates:return messagebox.showinfo("Şablon gerekli","Önce ilgili resmî Excel şablonunu yükleyin.")
+        template=templates[0]
+        path=filedialog.asksaveasfilename(defaultextension=".xlsx",initialfile=f"{self.current_list_type}.xlsx",filetypes=[("Excel","*.xlsx")])
+        if not path:return
+        try:
+            wb=load_workbook(template["file_path"])
+            ws=wb[template["sheet_name"]]
+            headers=json.loads(template["headers_json"])
+            rows=self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,self.current_list_type))
+            # Safe default: only write to an empty area after the header; do not guess column mappings.
+            if rows:
+                messagebox.showwarning("Eşleştirme gerekli","Şablon sütunları henüz kullanıcı tarafından eşleştirilmedi. Yanlış sütuna veri yazmamak için aktarım durduruldu.\nŞablon kütüphanesinde eşleştirme tanımlandıktan sonra dışa aktarım açılacaktır.")
+                return
+            wb.save(path);messagebox.showinfo("Şablon kopyalandı","Şablon biçimi korundu. Veri eşleştirmesi yapılmadığı için satır aktarılmadı.")
+        except Exception as ex:messagebox.showerror("Dışa aktarma hatası",str(ex))
+
+    def show_counterparties(self):
+        c=self.page("Karşıt İnceleme Takip Merkezi","Kapsam değerlendirmesi ve takip işlemleri ayrı tutulur. Mevzuat dayanağı doğrulanmadan otomatik kapsam sonucu verilmez.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=(12,0))
+        var,mp=self.case_selector(bar)
+        if not mp:return tk.Label(c,text="Önce iade dosyası oluşturun.",bg="white").pack(pady=20)
+        ttk.Button(bar,text="＋ Karşıt İnceleme Kaydı",command=lambda:self.add_counterparty(mp[var.get()])).pack(side="left",padx=6)
+        ttk.Button(bar,text="Görüşme / Evrak Ekle",command=lambda:self.add_counter_event(tv)).pack(side="left",padx=5)
+        tv=self.tree(c,("id","company_name","taxpayer_id","scope_status","status","phone","updated_at"),
+                     ("ID","Karşı Firma","VKN/TCKN","Mevzuat Kapsamı","Takip Durumu","Telefon","Son Güncelleme"))
+        for r in self.db.rows("SELECT * FROM counterparties ORDER BY id DESC"):
+            tv.insert("","end",values=(r["id"],r["company_name"],r["taxpayer_id"],r["scope_status"],r["status"],r["phone"],r["updated_at"]))
+
+    def add_counterparty(self,case_id):
+        win=tk.Toplevel(self);win.title("Karşıt İnceleme Kaydı");win.geometry("520x500");win.transient(self);win.grab_set()
+        fields={}
+        for label,key in [("Karşı firma ünvanı","company"),("VKN / TCKN","taxid"),("İrtibat kişisi","contact"),("Telefon","phone"),("E-posta","email"),("Kapsam değerlendirme gerekçesi","reason"),("Bulgu / Sonuç","finding")]:
+            tk.Label(win,text=label).pack(anchor="w",padx=18,pady=(9,2))
+            e=tk.Entry(win);e.pack(fill="x",padx=18);fields[key]=e
+        scope=tk.StringVar(value="Kontrol edilmeli")
+        tk.Label(win,text="Mevzuat kapsam durumu").pack(anchor="w",padx=18,pady=(9,2))
+        ttk.Combobox(win,textvariable=scope,values=["Kontrol edilmeli","Kapsamda","Kapsam dışı","İstisna değerlendirilecek","Tamamlandı"],state="readonly").pack(fill="x",padx=18)
+        def save():
+            if not fields["company"].get().strip():return messagebox.showwarning("Eksik bilgi","Firma ünvanı zorunludur.",parent=win)
+            cur=self.db.execute("""INSERT INTO counterparties(case_id,taxpayer_id,company_name,contact_name,phone,email,scope_status,scope_reason,finding,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",(case_id,normalize_tax_id(fields["taxid"].get()),fields["company"].get().strip(),
+                fields["contact"].get(),fields["phone"].get(),fields["email"].get(),scope.get(),fields["reason"].get(),fields["finding"].get(),now_text(),now_text()))
+            self.db.audit("counterparty",cur.lastrowid,"create","",fields["company"].get())
+            win.destroy();self.show_counterparties()
+        ttk.Button(win,text="Kaydet",command=save,style="Accent.TButton").pack(pady=18)
+
+    def add_counter_event(self,tv):
+        sel=tv.selection()
+        if not sel:return messagebox.showinfo("Seçim","Önce bir karşıt inceleme kaydı seçin.")
+        rid=int(tv.item(sel[0],"values")[0])
+        win=tk.Toplevel(self);win.title("Görüşme / Evrak / Takip Kaydı");win.geometry("520x390");win.transient(self);win.grab_set()
+        tk.Label(win,text="İşlem türü").pack(anchor="w",padx=16,pady=(15,2))
+        typ=ttk.Combobox(win,values=["Telefon görüşmesi","E-posta","Evrak talebi","Evrak alındı","Yerinde inceleme","Diğer"],state="readonly");typ.set("Telefon görüşmesi");typ.pack(fill="x",padx=16)
+        tk.Label(win,text="Tarih (YYYY-AA-GG)").pack(anchor="w",padx=16,pady=(10,2))
+        dt=tk.Entry(win);dt.insert(0,date.today().isoformat());dt.pack(fill="x",padx=16)
+        tk.Label(win,text="Görüşme notu / açıklama").pack(anchor="w",padx=16,pady=(10,2))
+        note=tk.Text(win,height=7);note.pack(fill="both",expand=True,padx=16)
+        def save():
+            try:date.fromisoformat(dt.get())
+            except ValueError:return messagebox.showerror("Tarih","Tarihi YYYY-AA-GG girin.",parent=win)
+            self.db.execute("INSERT INTO counterpart_events(counterparty_id,event_date,event_type,note,created_at) VALUES(?,?,?,?,?)",
+                (rid,dt.get(),typ.get(),note.get("1.0","end").strip(),now_text()))
+            self.db.execute("UPDATE counterparties SET updated_at=? WHERE id=?",(now_text(),rid))
+            self.db.audit("counterparty",rid,"event", "",typ.get()+": "+note.get("1.0","end").strip())
+            win.destroy();messagebox.showinfo("Kaydedildi","Takip kaydı eklendi.")
+        ttk.Button(win,text="Kaydet",command=save,style="Accent.TButton").pack(pady=12)
+
+    def show_rules(self):
+        c=self.page("Mevzuat ve Kural Kütüphanesi","Her kuralın resmî kaynağı, yürürlük aralığı ve doğrulama durumu kaydedilir. Doğrulanmamış kayıtlar otomatik karar üretmez.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=(12,0))
+        ttk.Button(bar,text="＋ Mevzuat Kuralı Ekle",command=self.add_rule).pack(side="left")
+        tv=self.tree(c,("id","title","refund_type","rule_category","valid_from","valid_to","verification_status"),
+                     ("ID","Kural / Başlık","İade Türü","Kategori","Yürürlük Başlangıcı","Yürürlük Sonu","Doğrulama"))
+        for r in self.db.rows("SELECT * FROM legal_rules ORDER BY id DESC"):
+            tv.insert("","end",values=(r["id"],r["title"],r["refund_type"],r["rule_category"],r["valid_from"],r["valid_to"],r["verification_status"]))
+
+    def add_rule(self):
+        win=tk.Toplevel(self);win.title("Mevzuat Kuralı");win.geometry("650x680");win.transient(self);win.grab_set()
+        fields={}
+        for label,key in [("Kural başlığı","title"),("İade türü (Genel veya tür adı)","type"),("Kural kategorisi","category"),
+                          ("Yürürlük başlangıcı (YYYY-AA-GG)","from"),("Yürürlük sonu (boş bırakılabilir)","to"),
+                          ("Resmî kaynak adı","source"),("Resmî kaynak URL","url"),("Doğrulayan kişi","verifier")]:
+            tk.Label(win,text=label).pack(anchor="w",padx=18,pady=(8,2))
+            e=tk.Entry(win);e.pack(fill="x",padx=18);fields[key]=e
+        tk.Label(win,text="Kural açıklaması / koşullar").pack(anchor="w",padx=18,pady=(8,2))
+        body=tk.Text(win,height=7);body.pack(fill="both",expand=True,padx=18)
+        tk.Label(win,text="Doğrulama durumu").pack(anchor="w",padx=18,pady=(8,2))
+        status=ttk.Combobox(win,values=["Doğrulama bekliyor","Resmî kaynakla doğrulandı","Yürürlükten kalktı","İnceleme gerekli"],state="readonly");status.set("Doğrulama bekliyor");status.pack(fill="x",padx=18)
+        def save():
+            if not fields["title"].get().strip() or not fields["category"].get().strip() or not body.get("1.0","end").strip():
+                return messagebox.showwarning("Eksik bilgi","Başlık, kategori ve kural açıklaması zorunludur.",parent=win)
+            vf=fields["from"].get().strip();vt=fields["to"].get().strip()
+            for d in (vf,vt):
+                if d:
+                    try:date.fromisoformat(d)
+                    except ValueError:return messagebox.showerror("Tarih","Yürürlük tarihlerini YYYY-AA-GG girin.",parent=win)
+            if status.get()=="Resmî kaynakla doğrulandı" and (not fields["source"].get().strip() or not fields["url"].get().strip() or not fields["verifier"].get().strip()):
+                return messagebox.showwarning("Dayanak gerekli","Doğrulanmış olarak işaretlemek için kaynak adı, URL ve doğrulayan kişi girilmelidir.",parent=win)
+            self.db.execute("""INSERT INTO legal_rules(title,refund_type,rule_category,rule_text,source_name,source_url,valid_from,valid_to,verification_status,verified_by,verified_at,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",(fields["title"].get(),fields["type"].get() or "Genel",fields["category"].get(),body.get("1.0","end").strip(),
+                fields["source"].get(),fields["url"].get(),vf,vt,status.get(),fields["verifier"].get(),now_text() if status.get()=="Resmî kaynakla doğrulandı" else "",now_text()))
+            win.destroy();self.show_rules()
+        ttk.Button(win,text="Kuralı Kaydet",command=save,style="Accent.TButton").pack(pady=14)
+
+    def show_controls(self):
+        c=self.page("Kontrol Merkezi","Bu sürüm temel veri bütünlüğü kontrollerini yapar. Mevzuat koşulları yalnızca doğrulanmış kural kayıtları üzerinden değerlendirilecektir.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=14)
+        var,mp=self.case_selector(bar)
+        if not mp:return tk.Label(c,text="Kontrol için önce iade dosyası oluşturun.",bg="white").pack(pady=20)
+        out=tk.Text(c,wrap="word",font=("Consolas",9),bg="#fbfcfd",relief="flat")
+        out.pack(fill="both",expand=True,padx=14,pady=(0,14))
+        def run():
+            case_id=mp[var.get()];out.delete("1.0","end")
+            case=self.db.rows("SELECT * FROM refund_cases WHERE id=?",(case_id,))[0]
+            invoices=self.db.rows("SELECT * FROM invoices WHERE case_id=?",(case_id,))
+            out.insert("end",f"DOSYA: {case['title']}\nDÖNEM: {case['period_start']} - {case['period_end']}\n\n")
+            warnings=0
+            for inv in invoices:
+                missing=[]
+                for key,label in [("invoice_no","Fatura no"),("invoice_date","Fatura tarihi"),("seller_tax_id","Satıcı VKN/TCKN")]:
+                    if not inv[key]:missing.append(label)
+                if missing:
+                    warnings+=1;out.insert("end",f"İNCELE: {inv['source_file']} — Eksik: {', '.join(missing)}\n")
+                if inv["invoice_date"]:
+                    try:
+                        d=date.fromisoformat(inv["invoice_date"][:10])
+                        if not (date.fromisoformat(case["period_start"])<=d<=date.fromisoformat(case["period_end"])):
+                            warnings+=1;out.insert("end",f"DÖNEM DIŞI OLABİLİR: {inv['invoice_no']} — {inv['invoice_date']}\n")
+                    except Exception:
+                        warnings+=1;out.insert("end",f"TARİH BİÇİMİ İNCELENSİN: {inv['invoice_no']} — {inv['invoice_date']}\n")
+            rules=self.db.rows("""SELECT * FROM legal_rules WHERE verification_status='Resmî kaynakla doğrulandı'
+                AND (refund_type='Genel' OR refund_type=?)""",(case["refund_type"],))
+            out.insert("end",f"\nFatura sayısı: {len(invoices)}\nTemel veri uyarısı: {warnings}\n")
+            out.insert("end",f"Dosyayla eşleşen doğrulanmış kural kaydı: {len(rules)}\n")
+            if not rules:
+                out.insert("end","\nMEVZUAT SONUCU: KONTROL EDİLMELİ — Bu dosya ve dönem için doğrulanmış kural kaydı bulunamadı. Sistem mevzuata uygunluk onayı vermez.\n")
+            else:
+                out.insert("end","\nMevzuat kural kayıtları mevcut. Kural koşullarının dosya verilerine uygulanması ve mesleki değerlendirme ayrıca yapılmalıdır.\n")
+            out.insert("end","\nNot: Bu kontrol ekranı tek başına iade uygunluk raporu veya YMM tasdik sonucu değildir.\n")
+        ttk.Button(bar,text="Kontrolleri Çalıştır",command=run,style="Accent.TButton").pack(side="left",padx=6)
+
+    def show_reports(self):
+        c=self.page("Raporlama / Dışa Aktarım","Dosya bazlı özetler ve Excel dışa aktarma.")
+        if c is None:return
+        var,mp=self.case_selector(c)
+        if not mp:return tk.Label(c,text="Önce iade dosyası oluşturun.",bg="white").pack(pady=20)
+        out=tk.Text(c,height=18,wrap="word",bg="#fbfcfd",relief="flat");out.pack(fill="both",expand=True,padx=16,pady=12)
+        def report():
+            cid=mp[var.get()];case=self.db.rows("SELECT * FROM refund_cases WHERE id=?",(cid,))[0]
+            n=self.db.rows("SELECT COUNT(*) n FROM invoices WHERE case_id=?",(cid,))[0]["n"]
+            cp=self.db.rows("SELECT COUNT(*) n FROM counterparties WHERE case_id=?",(cid,))[0]["n"]
+            out.delete("1.0","end");out.insert("end",f"{case['title']}\nİade türü: {case['refund_type']}\nDönem: {case['period_start']} - {case['period_end']}\nFatura: {n}\nKarşıt inceleme kaydı: {cp}\nArşiv: {case['archive_path']}\n")
+        ttk.Button(c,text="Dosya Özetini Oluştur",command=report).pack(anchor="w",padx=16,pady=10)
+
+    def show_backup(self):
+        c=self.page("Yedekleme / Geri Yükleme","Veritabanı yedeği kullanıcı tarafından başlatılır. Yedekleri güvenli bir konumda saklayın.")
+        if c is None:return
+        ttk.Button(c,text="Şimdi Yedek Al",command=self.backup,style="Accent.TButton").pack(anchor="w",padx=20,pady=20)
+        ttk.Button(c,text="Yedekten Geri Yükle",command=self.restore).pack(anchor="w",padx=20,pady=5)
+        tk.Label(c,text=f"Veritabanı: {DB_PATH}",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=20,pady=15)
 
     def backup(self):
-        target=filedialog.askdirectory(title='Yedek klasörünü seç')
-        if not target: return
+        target=filedialog.asksaveasfilename(defaultextension=".db",initialdir=str(BACKUP_DIR),initialfile=f"kdv_iade_yedek_{datetime.now():%Y%m%d_%H%M%S}.db",filetypes=[("SQLite","*.db")])
+        if not target:return
         try:
-            self.store.db.commit(); dest=Path(target)/f'KDV_IADE_YEDEK_{datetime.now():%Y%m%d_%H%M%S}'; dest.mkdir()
-            shutil.copy2(DB_PATH,dest/DB_PATH.name)
-            archive=Path(self.store.setting('archive_root'))
-            if archive.exists(): shutil.copytree(archive,dest/'ARSIV',dirs_exist_ok=True)
-            messagebox.showinfo('Yedek tamamlandı',f'Yedek oluşturuldu:\n{dest}')
-        except Exception as ex: messagebox.showerror('Yedek hatası',str(ex))
+            self.db.conn.commit()
+            dest=sqlite3.connect(target)
+            self.db.conn.backup(dest);dest.close()
+            messagebox.showinfo("Yedek alındı",f"Veritabanı yedeği oluşturuldu:\n{target}")
+        except Exception as ex:messagebox.showerror("Yedekleme hatası",str(ex))
 
+    def restore(self):
+        path=filedialog.askopenfilename(filetypes=[("SQLite yedek","*.db")])
+        if not path:return
+        if not messagebox.askyesno("Geri yükleme","Mevcut veritabanı, seçilen yedekle değiştirilecek. Önce mevcut verinin yedeğini almanız önerilir. Devam edilsin mi?"):return
+        try:
+            self.db.conn.close()
+            shutil.copy2(path,DB_PATH)
+            self.db=Database()
+            messagebox.showinfo("Geri yüklendi","Yedek veritabanı yüklendi.")
+            self.show_dashboard()
+        except Exception as ex:
+            self.db=Database()
+            messagebox.showerror("Geri yükleme hatası",str(ex))
 
-if __name__ == '__main__':
-    try: App().mainloop()
-    except Exception:
-        messagebox.showerror('Beklenmeyen hata',traceback.format_exc())
+    def on_close(self):
+        if self.dirty:
+            choice=messagebox.askyesnocancel("Kaydedilmemiş değişiklikler","Değişiklikler kaydedilsin mi?")
+            if choice is None:return
+            if choice and not self.save_current_grid():return
+        try:self.db.close()
+        except Exception:pass
+        self.destroy()
+
+if __name__ == "__main__":
+    app=KdvApp()
+    app.mainloop()

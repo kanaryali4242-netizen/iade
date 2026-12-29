@@ -27,6 +27,18 @@ Bu belge, tek Windows masaüstü uygulamasında bulunması hedeflenen modülleri
 - KDV iade raporuna eklenecek **İlk 10 listesi** Word (.docx) olarak üretilecek. Mükellef, iade dosyası ve dönem bilgileri otomatik alınacak; liste verileri ilgili dosyanın kayıtlarından hazırlanacak; Word belgesi kullanıcı tarafından gözden geçirilip düzenlenebilecek.
 - İlk 10 listesinin kesin kapsamı ve sütunları kullanıcı tarafından teyit edilecek. Ön araştırmada 20 Seri No.lu SM, SMMM ve YMM Kanunu Genel Tebliği A-5 kapsamında en yüksek alışlara isabet eden ilk 10 karşıt inceleme tutanağının rapora eklenmesi hususuna atıf bulunduğundan, bu listeyle aynı şey olup olmadığı netleştirilmeden mevzuat kuralı veya otomatik seçim ölçütü kodlanmayacak.
 
+## Yeni istekler — Excel benzeri liste çalışma alanı ve eksik fatura listeleri
+
+- Mali müşavirlerden gelen; fatura numarası, tarih ve tutar gibi sınırlı alanları içeren, açıklama/matrah/KDV gibi alanları boş bırakılmış Excel listeleri içeri alınabilmeli.
+- Eksik alanlar nedeniyle içe aktarma sırasında kullanıcı her satırda durdurulmayacak. Kayıtlar aynı İndirilecek KDV / seçilen liste tablosunda boş alanlarla açılacak; eksikler kayıt kontrolü ve resmî dışa aktarma öncesi toplu uyarı olarak sunulacak.
+- Aynı Excel benzeri liste ekranı manuel giriş, Excel listesinden gelen satırlar ve fatura kayıtları için ortak çalışma alanı olacak. Ayrı ayrı fatura tamamlama formları zorunlu olmayacak.
+- Tablo genelinde arama/filtreleme; tüm liste toplamı ile filtrelenmiş görünüm toplamını ayrı gösterme.
+- Uygulama içi kısayollar: Ctrl+C, Ctrl+V (sekme/satır yapısını koruyan çoklu yapıştırma), Ctrl+A, Ctrl+F, Ctrl+S, Ctrl+Z, Ctrl+Y, Delete, çift tık/F2 hücre düzenleme, Tab/Enter hücre hareketi. Uygulama Excel'in tüm özelliklerini birebir taklit etmek zorunda değildir; muhasebe iş akışında kullanılan kısayollar önceliklidir.
+- İndirilecek KDV ve Yüklenilen KDV alt toplamları uygulama içi kontrol alanıdır; resmî Excel şablonuna aktarılmaz. Filtreli ve tüm liste toplamları ayrı tutulur.
+- Yüklenilen KDV satırındaki sağ tık **Faturayı Göster** yalnızca kaynak faturaya kesin bağlantı varsa orijinal PDF/XML dosyasını açar. Excel özet listesi orijinal fatura dosyası sayılmaz.
+
+Bu bölümdeki arayüz/aktarım değişiklikleri geliştirme dalına eklendi; GitHub Actions kontrolü ve Windows üzerinde gerçek kullanıcı testi tamamlanmadan üretim için hazır kabul edilmez.
+
 ## Mimari
 
 - Windows masaüstü arayüzü; yerel SQLite veritabanı.

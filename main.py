@@ -129,7 +129,19 @@ class Database:
           action TEXT NOT NULL, old_value TEXT DEFAULT '', new_value TEXT DEFAULT '',
           created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS declaration_data(
+          case_id INTEGER PRIMARY KEY REFERENCES refund_cases(id),
+          totals_json TEXT NOT NULL DEFAULT '{}', notes TEXT DEFAULT '', updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS list_requirements(
+          id INTEGER PRIMARY KEY, refund_type TEXT NOT NULL, list_type TEXT NOT NULL,
+          source_name TEXT NOT NULL, source_url TEXT NOT NULL, valid_from TEXT NOT NULL,
+          valid_to TEXT DEFAULT '', verification_status TEXT NOT NULL DEFAULT 'Kontrol edilmeli',
+          created_at TEXT NOT NULL);
         """)
+        # Backward-compatible schema migration for databases created by earlier versions.
+        columns={r["name"] for r in self.conn.execute("PRAGMA table_info(legal_rules)").fetchall()}
+        if "conditions_json" not in columns:
+            self.conn.execute("ALTER TABLE legal_rules ADD COLUMN conditions_json TEXT NOT NULL DEFAULT '{}'")
         self.conn.commit()
 
     def execute(self, sql, params=()):
@@ -437,19 +449,14 @@ class KdvApp(tk.Tk):
         ttk.Button(win,text="Dosyayı Oluştur",command=save,style="Accent.TButton").pack(pady=18)
 
     def case_archive_folder(self,taxpayer_id,title,start,end):
-        root=Path(self.db.rows("SELECT value FROM app_settings WHERE key='archive_root'")[0]["value"]) if self.db.rows("SELECT value FROM app_settings WHERE key='archive_root'") else APP_DIR/"Arsiv"
-        t=self.db.rows("SELECT * FROM taxpayers WHERE id=?",(taxpayer_id,))[0]
-        safe=re.sub(r'[<>:"/\\\\|?*]','_',title).strip()[:80]
-        folder=root/f'{t["folder_no"]:02d} - {t["name"]}'/f'{start:%Y%m%d}_{end:%Y%m%d} - {safe}'
-        folder.mkdir(parents=True,exist_ok=True)
-        months=[]
-        cursor=date(start.year,start.month,1)
-        while cursor<=end:
-            months.append(cursor)
-            cursor=date(cursor.year+1,1,1) if cursor.month==12 else date(cursor.year,cursor.month+1,1)
-        for i,m in enumerate(months,1):
-            month_folder=folder/f"{i:02d} - {m.strftime('%B %Y').upper()}"
-            month_folder.mkdir(exist_ok=True)
+        setting=self.db.rows("SELECT value FROM app_settings WHERE key='archive_root'")
+        root=Path(setting[0]["value"]) if setting else APP_DIR/"Arsiv"
+        taxpayer=self.db.rows("SELECT * FROM taxpayers WHERE id=?",(taxpayer_id,))[0]
+        manager=ArchiveManager(root)
+        taxpayer_folder=manager.taxpayer_folder(taxpayer["name"],taxpayer["folder_no"])
+        case_label=f"{start:%Y%m%d}_{end:%Y%m%d} - {title}"
+        folder=manager.case_folder(taxpayer_folder,case_label)
+        manager.monthly_folders(folder,start.isoformat(),end.isoformat())
         return folder
 
     def open_case(self,tv):
@@ -608,6 +615,8 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Listeyi Aç",command=lambda:self.open_list(self.list_var.get(),mp[var.get()])).pack(side="left",padx=6)
         self.list_var=tk.StringVar(value=self.LIST_TYPES[1])
         ttk.Combobox(c,textvariable=self.list_var,values=self.LIST_TYPES,state="readonly",width=45).pack(anchor="w",padx=20)
+        ttk.Button(c,text="Seçili dosya için doğrulanmış liste gereksinimlerini göster",
+            command=lambda:self.show_case_list_requirements(mp[var.get()])).pack(anchor="w",padx=20,pady=8)
         tk.Label(c,text="Liste tablosu, seçimden sonra çalışma alanını kaplayacak şekilde açılır.",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=20,pady=12)
 
     def open_list(self,list_type,case_id=None):
@@ -820,11 +829,51 @@ class KdvApp(tk.Tk):
                     source_invoice_id=matches[0]["id"] if len(matches)==1 else None
                     if row_id.isdigit():
                         rid=int(row_id)
+                        existing=self.db.conn.execute("SELECT source_invoice_id,row_data FROM list_rows WHERE id=? AND case_id=? AND list_type=?",
+                            (rid,self.current_case_id,self.current_list_type)).fetchone()
+                        linked_id=existing["source_invoice_id"] if existing else None
+                        effective_invoice_id=linked_id or source_invoice_id
+                        review_required=0
+                        if linked_id:
+                            inv=self.db.conn.execute("SELECT * FROM invoices WHERE id=? AND case_id=?",(linked_id,self.current_case_id)).fetchone()
+                            if inv:
+                                common={"invoice_no":"invoice_no","invoice_date":"invoice_date","seller":"seller_name",
+                                        "tax_id":"seller_tax_id","description":"description","base":"taxable_amount",
+                                        "rate":"vat_rate","vat":"vat_amount","payable":"payable_total"}
+                                changes={dbkey:(inv[dbkey],data.get(listkey,"")) for listkey,dbkey in common.items()
+                                         if str(inv[dbkey] if inv[dbkey] is not None else "")!=str(data.get(listkey,""))}
+                                if changes:
+                                    approved=messagebox.askyesno("Bağlı fatura değişikliği",
+                                        f"Bu satır {inv['invoice_no']} numaralı kaynak faturaya bağlı.\n"
+                                        f"{len(changes)} ortak alan değişti. Kaynak fatura ve bağlı listelerdeki ortak alanlar da güncellensin mi?\n"
+                                        "Hayır seçilirse yalnızca bu liste satırı değişir ve inceleme işareti konur.")
+                                    if approved:
+                                        updates={"invoice_no":data["invoice_no"],"invoice_date":normalize_date(data["invoice_date"]),
+                                                 "seller_name":data["seller"],"seller_tax_id":normalize_tax_id(data["tax_id"]),
+                                                 "description":data["description"],"taxable_amount":float(money(data["base"] or 0)),
+                                                 "vat_rate":float(money(data["rate"] or 0)),"vat_amount":float(money(data["vat"] or 0)),
+                                                 "payable_total":float(money(data["payable"] or 0))}
+                                        before={k:inv[k] for k in updates}
+                                        self.db.conn.execute("""UPDATE invoices SET invoice_no=?,invoice_date=?,seller_name=?,seller_tax_id=?,
+                                            description=?,taxable_amount=?,vat_rate=?,vat_amount=?,payable_total=? WHERE id=?""",
+                                            (*updates.values(),linked_id))
+                                        # Update common fields in every linked list row while preserving list-specific fields.
+                                        for linked in self.db.conn.execute("SELECT id,row_data FROM list_rows WHERE source_invoice_id=?",(linked_id,)).fetchall():
+                                            other=json.loads(linked["row_data"] or "{}")
+                                            other.update({"invoice_no":updates["invoice_no"],"invoice_date":updates["invoice_date"],
+                                                "seller":updates["seller_name"],"tax_id":updates["seller_tax_id"],
+                                                "description":updates["description"],"base":updates["taxable_amount"],
+                                                "rate":updates["vat_rate"],"vat":updates["vat_amount"],"payable":updates["payable_total"]})
+                                            self.db.conn.execute("UPDATE list_rows SET row_data=?,review_required=0 WHERE id=?",
+                                                (json.dumps(other,ensure_ascii=False),linked["id"]))
+                                        self.db.audit("invoice",linked_id,"Ortak alanlar eşitlendi",before,updates)
+                                    else:
+                                        review_required=1
                         cur=self.db.conn.execute(
                             """UPDATE list_rows SET row_data=?,internal_note=?,
-                               source_invoice_id=COALESCE(source_invoice_id,?)
+                               source_invoice_id=COALESCE(source_invoice_id,?),review_required=?
                                WHERE id=? AND case_id=? AND list_type=?""",
-                            (row_data,vals[10],source_invoice_id,rid,self.current_case_id,self.current_list_type))
+                            (row_data,vals[10],effective_invoice_id,review_required,rid,self.current_case_id,self.current_list_type))
                         if cur.rowcount:
                             retained_ids.append(rid)
                             continue
@@ -944,6 +993,69 @@ class KdvApp(tk.Tk):
                 messagebox.showerror("Aktarım hatası",str(ex),parent=win)
         ttk.Button(win,text="Seçilenleri Yüklenilen KDV'ye Aktar",command=add_selected,style="Accent.TButton").pack(pady=12)
 
+    def show_case_list_requirements(self,case_id):
+        case=self.db.rows("SELECT * FROM refund_cases WHERE id=?",(case_id,))
+        if not case:return
+        ctype=case[0]["refund_type"];start=case[0]["period_start"];end=case[0]["period_end"]
+        rows=self.db.rows("""SELECT * FROM list_requirements WHERE refund_type IN ('Genel',?)
+            AND verification_status='Resmî kaynakla doğrulandı'
+            AND valid_from<=? AND (valid_to='' OR valid_to>=?) ORDER BY list_type""",(ctype,start,end))
+        win=tk.Toplevel(self);win.title("Dönem ve iade türü için liste gereksinimleri");win.geometry("850x430")
+        tv=self.tree(win,("list_type","source_name","valid_from","valid_to"),("Liste","Resmî kaynak","Başlangıç","Bitiş"),height=12)
+        for r in rows:tv.insert("","end",values=(r["list_type"],r["source_name"],r["valid_from"],r["valid_to"]))
+        if not rows:tk.Label(win,text="Bu iade türü ve dönemi için doğrulanmış liste gereksinimi kaydı yok. Liste zorunluluğu varsayılmayacak; mevzuat kontrol edilmeli.",wraplength=780).pack(pady=12)
+
+    def capture_declaration(self,case_id):
+        existing=self.db.rows("SELECT totals_json,notes FROM declaration_data WHERE case_id=?",(case_id,))
+        saved=json.loads(existing[0]["totals_json"]) if existing else {}
+        win=tk.Toplevel(self);win.title("KDV Beyannamesi Karşılaştırma Verileri");win.geometry("520x470");win.transient(self);win.grab_set()
+        fields={}
+        for label,key in [("Satış listesi matrah toplamı","sales_base"),("Hesaplanan KDV toplamı","sales_vat"),
+                          ("İndirilecek KDV toplamı","deductible_vat"),("Yüklenilen KDV toplamı","loaded_vat")]:
+            tk.Label(win,text=label).pack(anchor="w",padx=18,pady=(10,2))
+            e=tk.Entry(win);e.pack(fill="x",padx=18);e.insert(0,str(saved.get(key,"")));fields[key]=e
+        tk.Label(win,text="Beyanname / dönem notu").pack(anchor="w",padx=18,pady=(10,2))
+        note=tk.Entry(win);note.pack(fill="x",padx=18)
+        if existing:note.insert(0,existing[0]["notes"] or "")
+        def save():
+            vals={}
+            try:
+                for key,e in fields.items():
+                    raw=e.get().strip()
+                    if raw:vals[key]=str(money(raw))
+            except Exception as ex:return messagebox.showerror("Tutar hatası",str(ex),parent=win)
+            with self.db.conn:
+                self.db.conn.execute("""INSERT INTO declaration_data(case_id,totals_json,notes,updated_at) VALUES(?,?,?,?)
+                    ON CONFLICT(case_id) DO UPDATE SET totals_json=excluded.totals_json,notes=excluded.notes,updated_at=excluded.updated_at""",
+                    (case_id,json.dumps(vals,ensure_ascii=False),note.get(),now_text()))
+            win.destroy();messagebox.showinfo("Kaydedildi","Beyanname karşılaştırma tutarları kaydedildi.")
+        ttk.Button(win,text="Kaydet",command=save,style="Accent.TButton").pack(pady=18)
+
+    def run_declaration_reconciliation(self,case_id,out):
+        from core.reconciliation import reconcile_declaration
+        stored=self.db.rows("SELECT totals_json FROM declaration_data WHERE case_id=?",(case_id,))
+        if not stored:
+            out.insert("end","BEYANNAME MUTABAKATI: Beyanname tutarları henüz girilmedi. Önce 'Beyanname Tutarlarını Gir' işlemini kullanın.\n")
+            return
+        declared=json.loads(stored[0]["totals_json"])
+        sums={"sales_base":0,"sales_vat":0,"deductible_vat":0,"loaded_vat":0}
+        for r in self.db.rows("SELECT list_type,row_data FROM list_rows WHERE case_id=?",(case_id,)):
+            d=json.loads(r["row_data"] or "{}")
+            if r["list_type"]=="Satış Fatura Listesi":sums["sales_base"]+=float(money(d.get("base",0)));sums["sales_vat"]+=float(money(d.get("vat",0)))
+            elif r["list_type"]=="İndirilecek KDV":sums["deductible_vat"]+=float(money(d.get("vat",0)))
+            elif r["list_type"]=="Yüklenilen KDV":sums["loaded_vat"]+=float(money(d.get("vat",0)))
+        results=reconcile_declaration(sums,declared)
+        out.insert("end","\nBEYANNAME / LİSTE MUTABAKATI\n")
+        for key,item in results.items():
+            diff=item["difference"]
+            shown="Beyanname tutarı girilmedi" if diff is None else f"Fark: {diff:,.2f} TL"
+            out.insert("end",f"{item['label']}: {item['status']} — Liste: {item['list_total']} — {shown}\n")
+
+    def create_counterparties_from_invoices(self,case_id):
+        created=CounterpartService(self.db).create_from_invoice_sellers(case_id)
+        messagebox.showinfo("Karşıt inceleme kayıtları",f"{len(created)} yeni firma takip kaydı oluşturuldu. Mevcut kayıtlar yinelenmedi.")
+        self.show_counterparties()
+
     def show_counterparties(self):
         c=self.page("Karşıt İnceleme Takip Merkezi","Kapsam değerlendirmesi ve takip işlemleri ayrı tutulur. Mevzuat dayanağı doğrulanmadan otomatik kapsam sonucu verilmez.")
         if c is None:return
@@ -952,11 +1064,24 @@ class KdvApp(tk.Tk):
         if not mp:return tk.Label(c,text="Önce iade dosyası oluşturun.",bg="white").pack(pady=20)
         ttk.Button(bar,text="＋ Karşıt İnceleme Kaydı",command=lambda:self.add_counterparty(mp[var.get()])).pack(side="left",padx=6)
         ttk.Button(bar,text="Görüşme / Evrak Ekle",command=lambda:self.add_counter_event(tv)).pack(side="left",padx=5)
+        ttk.Button(bar,text="Fatura Satıcılarından Oluştur",command=lambda:self.create_counterparties_from_invoices(mp[var.get()])).pack(side="left",padx=5)
+        ttk.Button(bar,text="Geçmişi Gör",command=lambda:self.show_counterparty_history(tv)).pack(side="left",padx=5)
         tv=self.tree(c,("id","company_name","taxpayer_id","scope_status","status","phone","updated_at"),
                      ("ID","Karşı Firma","VKN/TCKN","Mevzuat Kapsamı","Takip Durumu","Telefon","Son Güncelleme"))
         case_id = mp[var.get()]
         for r in self.db.rows("SELECT * FROM counterparties WHERE case_id=? ORDER BY id DESC",(case_id,)):
             tv.insert("","end",values=(r["id"],r["company_name"],r["taxpayer_id"],r["scope_status"],r["status"],r["phone"],r["updated_at"]))
+
+    def show_counterparty_history(self,tv):
+        sel=tv.selection()
+        if not sel:return messagebox.showinfo("Seçim","Önce bir karşıt inceleme kaydı seçin.")
+        rid=int(tv.item(sel[0],"values")[0])
+        company=self.db.rows("SELECT company_name FROM counterparties WHERE id=?",(rid,))
+        win=tk.Toplevel(self);win.title("Karşıt İnceleme Geçmişi");win.geometry("900x500")
+        tk.Label(win,text=company[0]["company_name"] if company else "Firma",font=("Segoe UI",12,"bold")).pack(anchor="w",padx=14,pady=10)
+        hist=self.db.rows("SELECT * FROM counterpart_events WHERE counterparty_id=? ORDER BY event_date DESC,id DESC",(rid,))
+        tvh=self.tree(win,("event_date","event_type","note","document_path"),("Tarih","İşlem","Not / Açıklama","Belge yolu"),height=16)
+        for h in hist:tvh.insert("","end",values=(h["event_date"],h["event_type"],h["note"],h["document_path"]))
 
     def add_counterparty(self,case_id):
         win=tk.Toplevel(self);win.title("Karşıt İnceleme Kaydı");win.geometry("520x500");win.transient(self);win.grab_set()
@@ -1070,7 +1195,9 @@ class KdvApp(tk.Tk):
                 out.insert("end","\nMEVZUAT SONUCU: KONTROL EDİLMELİ — Bu dosya ve dönem için doğrulanmış kural kaydı bulunamadı. Sistem mevzuata uygunluk onayı vermez.\n")
             else:
                 out.insert("end","\nMevzuat kural kayıtları mevcut. Kural koşullarının dosya verilerine uygulanması ve mesleki değerlendirme ayrıca yapılmalıdır.\n")
+            self.run_declaration_reconciliation(case_id,out)
             out.insert("end","\nNot: Bu kontrol ekranı tek başına iade uygunluk raporu veya YMM tasdik sonucu değildir.\n")
+        ttk.Button(bar,text="Beyanname Tutarlarını Gir",command=lambda:self.capture_declaration(mp[var.get()])).pack(side="left",padx=6)
         ttk.Button(bar,text="Kontrolleri Çalıştır",command=run,style="Accent.TButton").pack(side="left",padx=6)
 
     def show_reports(self):
@@ -1106,15 +1233,30 @@ class KdvApp(tk.Tk):
     def restore(self):
         path=filedialog.askopenfilename(filetypes=[("SQLite yedek","*.db")])
         if not path:return
-        if not messagebox.askyesno("Geri yükleme","Mevcut veritabanı, seçilen yedekle değiştirilecek. Önce mevcut verinin yedeğini almanız önerilir. Devam edilsin mi?"):return
+        if not messagebox.askyesno("Geri yükleme","Mevcut veritabanı, seçilen yedekle değiştirilecek. Önce mevcut verinin yedeği alınacak. Devam edilsin mi?"):return
+        temp=DB_PATH.with_suffix(".restore.tmp")
+        safety=BACKUP_DIR/f"onceki_veri_{datetime.now():%Y%m%d_%H%M%S}.db"
         try:
-            self.db.conn.close()
-            shutil.copy2(path,DB_PATH)
+            check=sqlite3.connect(str(path))
+            integrity=check.execute("PRAGMA integrity_check").fetchone()[0]
+            check.close()
+            if integrity!="ok":raise ValueError("Seçilen yedek SQLite bütünlük kontrolünden geçmedi.")
+            shutil.copy2(DB_PATH,safety)
+            source=sqlite3.connect(str(path));dest=sqlite3.connect(str(temp))
+            source.backup(dest);dest.close();source.close()
+            verify=sqlite3.connect(str(temp));integrity=verify.execute("PRAGMA integrity_check").fetchone()[0];verify.close()
+            if integrity!="ok":raise ValueError("Geri yükleme geçici dosyası doğrulanamadı.")
+            self.db.close()
+            os.replace(temp,DB_PATH)
             self.db=Database()
-            messagebox.showinfo("Geri yüklendi","Yedek veritabanı yüklendi.")
+            messagebox.showinfo("Geri yüklendi",f"Yedek veritabanı yüklendi. Önceki veri ayrıca saklandı:\n{safety}")
             self.show_dashboard()
         except Exception as ex:
-            self.db=Database()
+            try:
+                if temp.exists():temp.unlink()
+            except Exception:pass
+            try:self.db=Database()
+            except Exception:pass
             messagebox.showerror("Geri yükleme hatası",str(ex))
 
     def on_close(self):

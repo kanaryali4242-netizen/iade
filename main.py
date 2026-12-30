@@ -306,8 +306,20 @@ class KdvApp(tk.Tk):
         self.header.pack_propagate(False)
         brand = tk.Frame(self.header, bg="#ffffff")
         brand.pack(side="left", padx=22, pady=12)
-        tk.Label(brand, text="⚖", bg="#ffffff", fg="#1769aa",
-                 font=("Segoe UI Symbol", 27, "bold")).pack(side="left", padx=(0, 12))
+        # Vector brand mark: calculator + quill, drawn natively (no external image asset).
+        logo = tk.Canvas(brand, width=58, height=58, bg="#ffffff", highlightthickness=0)
+        logo.pack(side="left", padx=(0, 12))
+        logo.create_rectangle(5, 5, 43, 53, outline="#1769aa", width=2, fill="#f7fbff")
+        logo.create_rectangle(11, 11, 37, 21, outline="#1769aa", width=1, fill="#e8f2fb")
+        for yy in (28, 38, 47):
+            for xx in (13, 23, 33):
+                logo.create_rectangle(xx-2, yy-2, xx+2, yy+2, fill="#3978b8", outline="")
+        # Quill pen crossing the calculator: dark blue shaft, teal feather and nib.
+        logo.create_polygon(27, 39, 43, 7, 51, 3, 47, 18, 31, 43,
+                            fill="#238b8b", outline="#1769aa", width=1)
+        logo.create_line(29, 40, 47, 8, fill="#ffffff", width=1)
+        logo.create_polygon(27, 39, 31, 43, 25, 49, fill="#1769aa", outline="#123b5b")
+        logo.create_line(43, 7, 48, 13, fill="#ffffff", width=1)
         brand_text = tk.Frame(brand, bg="#ffffff")
         brand_text.pack(side="left")
         tk.Label(brand_text, text="KDV İADE ASİSTANI", bg="#ffffff", fg="#17263c",
@@ -784,7 +796,8 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Klasör Seç ve Tara",command=lambda:self.import_folder(mp[var.get()],target.get())).pack(side="left",padx=6)
         ttk.Button(bar,text="Tek PDF / XML",command=lambda:self.import_files(mp[var.get()],target.get())).pack(side="left")
         ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(mp[var.get()],target.get())).pack(side="left",padx=6)
-        ttk.Button(bar,text="Şablonla Liste Oluştur",command=self.create_list_from_imported_invoices,style="Accent.TButton").pack(side="left",padx=6)
+        ttk.Button(bar,text="Şablonla Liste Oluştur",command=self.create_list_from_imported_invoices).pack(side="left",padx=6)
+        ttk.Button(bar,text="PDF / XML → Excel Şablonu",command=self.create_template_list_from_files,style="Accent.TButton").pack(side="left",padx=6)
         self.import_log=tk.Text(c,height=22,wrap="word",font=("Consolas",9),bg="#fbfcfd",relief="flat")
         self.import_log.pack(fill="both",expand=True,padx=14,pady=(0,14))
         self.import_log.insert("end","PDF / XML / Excel belgeleri tek merkezden seçilen listeye aktarılır.\n"
@@ -841,6 +854,111 @@ class KdvApp(tk.Tk):
         buttons=tk.Frame(win,bg="white");buttons.pack(fill="x",padx=18,pady=18)
         ttk.Button(buttons,text="Listeyi Oluştur",command=create,style="Accent.TButton").pack(side="left")
         ttk.Button(buttons,text="Vazgeç",command=win.destroy).pack(side="right")
+    def create_template_list_from_files(self):
+        """Import selected PDF/XML invoices and immediately create the chosen Excel template."""
+        if load_workbook is None:
+            return messagebox.showerror("Eksik paket","Excel şablonu için openpyxl kurulu değil.")
+        templates=self.db.rows("SELECT * FROM templates ORDER BY list_type,name,id DESC")
+        if not templates:
+            return messagebox.showinfo("Şablon bulunamadı","Önce hedef liste için resmî Excel şablonunu yükleyip alan eşleştirmesini kaydedin.")
+        win=tk.Toplevel(self);win.title("PDF / XML Faturalarından Şablonlu Liste");win.geometry("760x390")
+        win.transient(self);win.grab_set()
+        tk.Label(win,text="İade dosyası",bg="white",font=("Segoe UI",9,"bold")).pack(anchor="w",padx=18,pady=(18,4))
+        case_var,case_map=self.case_selector(win)
+        if not case_map:
+            win.destroy()
+            return messagebox.showinfo("İade dosyası yok","Önce bir iade dosyası oluşturun.")
+        tk.Label(win,text="Hedef liste / Excel şablonu",bg="white",font=("Segoe UI",9,"bold")).pack(anchor="w",padx=18,pady=(16,4))
+        labels={f'{t["list_type"]} — {t["name"]} (ID: {t["id"]})':t for t in templates}
+        choice=tk.StringVar(value=next(iter(labels)))
+        ttk.Combobox(win,textvariable=choice,values=list(labels),state="readonly").pack(fill="x",padx=18)
+        tk.Label(win,text="Birden fazla PDF veya XML seçebilirsiniz. Okunabilen faturalar kaydedilir; eşleştirmesi yapılmış sütunlar seçtiğiniz resmî Excel formatına aktarılır.",
+                 bg="white",fg=COLORS["muted"],wraplength=700,justify="left").pack(anchor="w",padx=18,pady=14)
+        def run():
+            template=labels.get(choice.get());case_id=case_map.get(case_var.get())
+            if not template or not case_id:
+                return messagebox.showwarning("Seçim gerekli","İade dosyası ve şablon seçin.",parent=win)
+            source=Path(template["file_path"])
+            if not source.exists():
+                return messagebox.showerror("Şablon bulunamadı","Şablon dosyası yerel kütüphanede bulunamadı. Şablonu yeniden yükleyin.",parent=win)
+            try:
+                cfg=json.loads(template["mapping_json"] or "{}");mapping=cfg.get("mapping",cfg)
+                if not mapping:
+                    return messagebox.showwarning("Eşleştirme eksik","Önce şablon sütun eşleştirmelerini tamamlayın.",parent=win)
+            except Exception as ex:
+                return messagebox.showerror("Şablon ayarı okunamadı",str(ex),parent=win)
+            paths=filedialog.askopenfilenames(parent=win,title="Aktarılacak PDF / XML faturaları",
+                filetypes=[("Fatura dosyaları","*.pdf *.xml"),("Tüm dosyalar","*.*")])
+            if not paths:return
+            period=self.db.rows("SELECT period_start,period_end FROM refund_cases WHERE id=?",(case_id,))
+            pstart,pend=(period[0]["period_start"],period[0]["period_end"]) if period else ("","")
+            records=[];seen=set();errors=[];added=0
+            for file_path in paths:
+                try:
+                    raw=InvoiceImporter.from_xml(file_path) if str(file_path).lower().endswith(".xml") else InvoiceImporter.from_pdf(file_path)
+                    inv=normalize_invoice(raw)
+                    if not inv.get("ettn") and not inv.get("invoice_no"):
+                        errors.append(f"{Path(file_path).name}: fatura no / ETTN okunamadı");continue
+                    with self.db.conn:
+                        existing=None
+                        if inv.get("ettn"):
+                            existing=self.db.conn.execute("SELECT * FROM invoices WHERE case_id=? AND ettn=?",(case_id,inv["ettn"])).fetchone()
+                        if not existing and inv.get("invoice_no"):
+                            existing=self.db.conn.execute("SELECT * FROM invoices WHERE case_id=? AND invoice_no=? AND invoice_date=? AND seller_tax_id=?",
+                                (case_id,inv.get("invoice_no",""),normalize_date(inv.get("invoice_date","")),normalize_tax_id(inv.get("seller_tax_id","")))).fetchone()
+                        if existing:
+                            invoice_id=existing["id"]
+                            record={"invoice_no":existing["invoice_no"],"invoice_date":existing["invoice_date"],
+                                "seller":existing["seller_name"],"tax_id":existing["seller_tax_id"],
+                                "buyer":existing["buyer_name"],"buyer_tax_id":existing["buyer_tax_id"],
+                                "description":existing["description"],"base":existing["taxable_amount"],
+                                "rate":existing["vat_rate"],"vat":existing["vat_amount"],"payable":existing["payable_total"]}
+                        else:
+                            self.db.conn.execute("""INSERT INTO invoices(case_id,source_file,source_type,ettn,invoice_no,invoice_date,
+                                seller_name,seller_tax_id,buyer_name,buyer_tax_id,description,quantity,unit,taxable_amount,
+                                vat_rate,vat_amount,payable_total,raw_data,created_at)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                (case_id,inv.get("source_file",""),inv.get("source_type",""),inv.get("ettn",""),
+                                inv.get("invoice_no",""),normalize_date(inv.get("invoice_date","")),inv.get("seller_name",""),
+                                normalize_tax_id(inv.get("seller_tax_id","")),inv.get("buyer_name",""),normalize_tax_id(inv.get("buyer_tax_id","")),
+                                inv.get("description",""),inv.get("quantity",""),inv.get("unit",""),float(inv.get("taxable_amount",0)),
+                                float(inv.get("vat_rate",0)),float(inv.get("vat_amount",0)),float(inv.get("payable_total",0)),
+                                inv.get("raw_data",""),now_text()))
+                            invoice_id=self.db.conn.execute("SELECT last_insert_rowid()").fetchone()[0];added+=1
+                            record={"invoice_no":inv.get("invoice_no",""),"invoice_date":normalize_date(inv.get("invoice_date","")),
+                                "seller":inv.get("seller_name",""),"tax_id":normalize_tax_id(inv.get("seller_tax_id","")),
+                                "buyer":inv.get("buyer_name",""),"buyer_tax_id":normalize_tax_id(inv.get("buyer_tax_id","")),
+                                "description":inv.get("description",""),"base":inv.get("taxable_amount",0),
+                                "rate":inv.get("vat_rate",0),"vat":inv.get("vat_amount",0),"payable":inv.get("payable_total",0)}
+                        if invoice_id not in seen:
+                            seen.add(invoice_id);records.append(record)
+                            self.db.conn.execute("""INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at)
+                                VALUES(?,?,?,?,?)""",(case_id,template["list_type"],json.dumps(record,ensure_ascii=False),invoice_id,now_text()))
+                    checks=validate_invoice(inv,pstart,pend)
+                    if checks:errors.append(f"{Path(file_path).name}: "+"; ".join(checks))
+                except sqlite3.IntegrityError:
+                    errors.append(f"{Path(file_path).name}: yinelenen kayıt")
+                except Exception as ex:
+                    errors.append(f"{Path(file_path).name}: {ex}")
+            if not records:
+                return messagebox.showwarning("Aktarılabilir fatura yok","Seçilen dosyalardan listeye aktarılabilecek kayıt okunamadı.\n"+"\n".join(errors[:12]),parent=win)
+            output=filedialog.asksaveasfilename(parent=win,defaultextension=".xlsx",
+                initialfile=f'{template["list_type"]}.xlsx',filetypes=[("Excel çalışma kitabı","*.xlsx")])
+            if not output:return
+            try:
+                populate_template(str(source),output,template["sheet_name"],mapping,records,start_row=int(cfg.get("header_row",1))+1)
+                self.db.audit("template_export",template["id"],"create",f"case_id={case_id}",
+                    f'{template["list_type"]} | {len(records)} kayıt | {output}')
+                win.destroy()
+                detail=f"Yeni kaydedilen fatura: {added}\nŞablona aktarılan kayıt: {len(records)}"
+                if errors:detail+="\n\nKontrol notları:\n"+"\n".join(errors[:12])
+                messagebox.showinfo("Şablonlu liste hazır",detail+"\n\nExcel dosyasını açıp resmî formata uygunluğunu kontrol edin.")
+            except Exception as ex:
+                messagebox.showerror("Liste oluşturma hatası",str(ex),parent=win)
+        buttons=tk.Frame(win,bg="white");buttons.pack(fill="x",padx=18,pady=16)
+        ttk.Button(buttons,text="PDF / XML Seç ve Listeyi Oluştur",command=run,style="Accent.TButton").pack(side="left")
+        ttk.Button(buttons,text="Vazgeç",command=win.destroy).pack(side="right")
+
     def import_files(self,case_id,list_type="İndirilecek KDV"):
         paths=filedialog.askopenfilenames(title="Fatura dosyalarını seç",filetypes=[("Fatura dosyaları","*.xml *.pdf"),("Tümü","*.*")])
         if paths:self.process_import(case_id,paths,list_type)

@@ -356,6 +356,7 @@ class KdvApp(tk.Tk):
             ("▣   İade Dosyaları", self.show_cases),
             ("⇧   Fatura Aktarma Merkezi", self.show_import),
             ("▤   İade Listeleri", self.show_lists),
+            ("▧   Excel Şablon Deposu", self.show_template_depot),
             ("⚙   İade Tanımlamaları", self.show_refund_definitions),
             ("◎   Karşıt İnceleme Takip", self.show_counterparties),
             ("§   Mevzuat ve Kural Kütüphanesi", self.show_rules),
@@ -1449,6 +1450,125 @@ class KdvApp(tk.Tk):
             messagebox.showinfo("Format tanımlandı",
                 f"Format yerel kütüphaneye kaydedildi.\nListe: {list_type}\nSayfa: {sheet_info['sheet']}\nBaşlık satırı: {sheet_info['header_row']}\nEşleştirilen alan: {len(mapping)}\n\nYeni resmî format geldiğinde eski sürümü silmeden tekrar ekleyebilirsiniz.")
         except Exception as ex:messagebox.showerror("Format tanımlama hatası",str(ex))
+
+    def show_template_depot(self):
+        """Central repository for user-provided official Excel list formats."""
+        c=self.page("Excel Şablon Deposu","Her liste türünün Excel dosyasını bir defa ekleyin. Şablonlar korunur; listeler uygulama içinde ayrı ayrı hazırlanır.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=12)
+        ttk.Button(bar,text="＋ Excel Şablonu Ekle",command=self.add_templates_to_depot,style="Accent.TButton").pack(side="left")
+        ttk.Button(bar,text="Klasörden Şablonları Tara",command=self.add_template_folder).pack(side="left",padx=6)
+        ttk.Button(bar,text="Seçili Şablonun Alanlarını Düzenle",command=lambda:self.edit_depot_template(tv)).pack(side="left",padx=6)
+        ttk.Button(bar,text="Varsayılan Yap",command=lambda:self.set_depot_template_default(tv)).pack(side="left",padx=6)
+        ttk.Button(bar,text="Kaynak Excel'i Aç",command=lambda:self.open_depot_template(tv)).pack(side="left",padx=6)
+        cols=("id","list_type","name","sheet","mapped","created","default")
+        tv=self.tree(c,cols,("ID","Liste Türü","Excel Dosyası","Sayfa","Eşleşen Alan","Eklenme Tarihi","Varsayılan"),height=22)
+        def refresh():
+            tv.delete(*tv.get_children())
+            for r in self.db.rows("SELECT * FROM templates ORDER BY list_type,name,id DESC"):
+                try:cfg=json.loads(r["mapping_json"] or "{}");mapping=cfg.get("mapping",cfg)
+                except Exception:cfg={};mapping={}
+                active=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{r['list_type']}",))
+                is_default=bool(active and str(active[0]["value"])==str(r["id"]))
+                tv.insert("","end",values=(r["id"],r["list_type"],r["name"],r["sheet_name"],len(mapping),r["created_at"],"EVET" if is_default else ""))
+        self._refresh_template_depot=refresh
+        refresh()
+
+    def _depot_selected(self,tv):
+        sel=tv.selection()
+        if not sel:return None
+        return int(tv.item(sel[0],"values")[0])
+
+    def set_depot_template_default(self,tv):
+        tid=self._depot_selected(tv)
+        if tid is None:return messagebox.showinfo("Seçim","Önce bir şablon seçin.")
+        row=self.db.rows("SELECT list_type FROM templates WHERE id=?",(tid,))
+        if not row:return
+        self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (f"active_template:{row[0]['list_type']}",str(tid)))
+        self.show_template_depot()
+
+    def edit_depot_template(self,tv):
+        tid=self._depot_selected(tv)
+        if tid is None:return messagebox.showinfo("Seçim","Önce bir şablon seçin.")
+        row=self.db.rows("SELECT * FROM templates WHERE id=?",(tid,))[0]
+        headers=json.loads(row["headers_json"] or "[]")
+        cfg=json.loads(row["mapping_json"] or "{}")
+        mapping=self._template_mapping_dialog(headers,cfg.get("mapping",cfg))
+        if not mapping:return
+        cfg={"header_row":cfg.get("header_row",1),"mapping":mapping}
+        self.db.execute("UPDATE templates SET mapping_json=? WHERE id=?",(json.dumps(cfg,ensure_ascii=False),tid))
+        self.show_template_depot()
+
+    def open_depot_template(self,tv):
+        tid=self._depot_selected(tv)
+        if tid is None:return messagebox.showinfo("Seçim","Önce bir şablon seçin.")
+        row=self.db.rows("SELECT file_path FROM templates WHERE id=?",(tid,))[0]
+        path=Path(row["file_path"])
+        if not path.is_file():return messagebox.showerror("Dosya bulunamadı",str(path))
+        try:
+            if sys.platform.startswith("win"):os.startfile(str(path))
+            else:messagebox.showinfo("Şablon yolu",str(path))
+        except Exception as ex:messagebox.showerror("Açılamadı",str(ex))
+
+    def add_templates_to_depot(self):
+        if load_workbook is None:return messagebox.showerror("Eksik paket","Excel şablonları için openpyxl kurulu değil.")
+        paths=filedialog.askopenfilenames(title="Şablon Excel dosyalarını seçin",filetypes=[("Excel şablonları","*.xlsx *.xlsm")])
+        if paths:self._register_template_files(paths)
+
+    def add_template_folder(self):
+        if load_workbook is None:return messagebox.showerror("Eksik paket","Excel şablonları için openpyxl kurulu değil.")
+        folder=filedialog.askdirectory(title="Excel şablonlarının bulunduğu klasörü seçin")
+        if not folder:return
+        paths=[str(p) for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in (".xlsx",".xlsm") and not p.name.startswith("~$")]
+        if not paths:return messagebox.showinfo("Dosya bulunamadı","Seçilen klasörde .xlsx veya .xlsm dosyası bulunamadı.")
+        self._register_template_files(paths)
+
+    def _register_template_files(self,paths):
+        template_dir=APP_DIR/"Formatlar";template_dir.mkdir(parents=True,exist_ok=True)
+        known=[r["name"] for r in self.db.rows("SELECT DISTINCT list_name name FROM refund_definition_lists")]
+        choices=list(dict.fromkeys(self.LIST_TYPES+known))
+        added=0;skipped=[]
+        for path in paths:
+            try:
+                inspections=inspect_template(path)
+                if not inspections:skipped.append(f"{Path(path).name}: çalışma sayfası yok");continue
+                info=inspections[0]
+                if len(inspections)>1:
+                    names=[x["sheet"] for x in inspections]
+                    selected=simpledialog.askstring("Sayfa seçimi",f"{Path(path).name}\nSayfalar: {', '.join(names)}\nKullanılacak sayfanın adını yazın:",initialvalue=names[0],parent=self)
+                    if not selected:continue
+                    info=next((x for x in inspections if x["sheet"]==selected),None)
+                    if info is None:skipped.append(f"{Path(path).name}: sayfa bulunamadı");continue
+                if not info["headers"]:skipped.append(f"{Path(path).name}: başlık satırı bulunamadı");continue
+                pick=tk.Toplevel(self);pick.title("Şablon Liste Türü");pick.geometry("520x180");pick.transient(self);pick.grab_set()
+                tk.Label(pick,text=f"{Path(path).name}\nBu Excel hangi liste türü için kullanılacak?",justify="left").pack(anchor="w",padx=16,pady=14)
+                choice=tk.StringVar(value=choices[0] if choices else "Diğer İade Listeleri")
+                ttk.Combobox(pick,textvariable=choice,values=choices,state="normal").pack(fill="x",padx=16)
+                result={"value":None}
+                def accept():result["value"]=choice.get().strip();pick.destroy()
+                ttk.Button(pick,text="Devam",command=accept).pack(pady=12)
+                pick.wait_window()
+                list_type=result["value"]
+                if not list_type:continue
+                mapping=suggest_mapping(info["headers"])
+                mapping=self._template_mapping_dialog(info["headers"],mapping)
+                if not mapping:continue
+                safe=re.sub(r"[^A-Za-z0-9._-]+","_",Path(path).stem)[:70] or "format"
+                local=template_dir/f"{safe}_{uuid.uuid4().hex[:8]}{Path(path).suffix.lower()}"
+                shutil.copy2(path,local)
+                self.db.execute("INSERT INTO templates(name,list_type,file_path,sheet_name,headers_json,mapping_json,created_at) VALUES(?,?,?,?,?,?,?)",
+                    (Path(path).stem,list_type,str(local),info["sheet"],json.dumps(info["headers"],ensure_ascii=False),
+                     json.dumps({"header_row":info["header_row"],"mapping":mapping},ensure_ascii=False),now_text()))
+                tid=self.db.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+                self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (f"active_template:{list_type}",str(tid)))
+                added+=1
+            except Exception as ex:skipped.append(f"{Path(path).name}: {ex}")
+        self.show_template_depot()
+        msg=f"Depoya eklenen şablon: {added}"
+        if skipped:msg+="\n\nAtlanan / tamamlanmayan dosyalar:\n"+"\n".join(skipped[:15])
+        messagebox.showinfo("Şablon deposu",msg)
 
     def show_template_library(self):
         win=tk.Toplevel(self);win.title("Liste Formatları Kütüphanesi");win.geometry("1050x560");win.transient(self)

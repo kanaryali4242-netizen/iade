@@ -1552,7 +1552,7 @@ class KdvApp(tk.Tk):
                 list_type=result["value"]
                 if not list_type:continue
                 mapping=suggest_mapping(info["headers"])
-                mapping=self._template_mapping_dialog(info["headers"],mapping)
+                mapping=self._template_mapping_dialog(info["headers"],mapping,self)
                 if not mapping:continue
                 safe=re.sub(r"[^A-Za-z0-9._-]+","_",Path(path).stem)[:70] or "format"
                 local=template_dir/f"{safe}_{uuid.uuid4().hex[:8]}{Path(path).suffix.lower()}"

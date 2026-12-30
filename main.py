@@ -1416,41 +1416,31 @@ class KdvApp(tk.Tk):
         return result
 
     def load_template(self):
+        """Register the user workbook as-is; no manual column mapping."""
         if load_workbook is None:return messagebox.showerror("Eksik paket","openpyxl kurulu değil.")
-        path=filedialog.askopenfilename(title="Resmî Excel formatını seçin",filetypes=[("Excel","*.xlsx *.xlsm")])
+        path=filedialog.askopenfilename(title="Kullanılacak Excel formatını seçin",filetypes=[("Excel","*.xlsx *.xlsm")])
         if not path:return
         try:
             inspections=inspect_template(path)
-            if not inspections:return messagebox.showwarning("Şablon","Excel dosyasında sayfa bulunamadı.")
-            sheet_info=inspections[0]
+            if not inspections:return messagebox.showwarning("Excel","Dosyada çalışma sayfası bulunamadı.")
+            info=inspections[0]
             if len(inspections)>1:
                 choices=[x["sheet"] for x in inspections]
-                choice=simpledialog.askstring("Sayfa seçimi","Bulunan sayfalar:\n"+"\n".join(choices)+"\n\nKullanılacak sayfanın adını yazın:",initialvalue=choices[0],parent=self)
+                choice=simpledialog.askstring("Sayfa seçimi","Kullanılacak sayfanın adını yazın:\n"+"\n".join(choices),initialvalue=choices[0],parent=self)
                 if not choice:return
-                sheet_info=next((x for x in inspections if x["sheet"]==choice),None)
-                if sheet_info is None:return messagebox.showwarning("Sayfa","Girilen sayfa adı bulunamadı.")
-            if not sheet_info["headers"]:return messagebox.showwarning("Başlık bulunamadı","İlk 25 satırda sütun başlığı tespit edilemedi.")
-            from core.template_engine import suggest_mapping
-            suggested=suggest_mapping(sheet_info["headers"])
-            mapping=self._template_mapping_dialog(sheet_info["headers"],suggested)
-            if not mapping:return
+                info=next((x for x in inspections if x["sheet"]==choice),None)
+                if info is None:return messagebox.showwarning("Sayfa","Girilen sayfa adı bulunamadı.")
             template_dir=APP_DIR/"Formatlar";template_dir.mkdir(parents=True,exist_ok=True)
             safe_name=re.sub(r"[^A-Za-z0-9._-]+","_",Path(path).stem)[:70] or "format"
             local_path=template_dir/f"{safe_name}_{uuid.uuid4().hex[:8]}{Path(path).suffix.lower()}"
             shutil.copy2(path,local_path)
             list_type=self.current_list_type
-            name=Path(path).stem
-            self.db.execute("""INSERT INTO templates(name,list_type,file_path,sheet_name,headers_json,mapping_json,created_at)
-                VALUES(?,?,?,?,?,?,?)""",(name,list_type,str(local_path),sheet_info["sheet"],
-                json.dumps(sheet_info["headers"],ensure_ascii=False),
-                json.dumps({"header_row":sheet_info["header_row"],"mapping":mapping},ensure_ascii=False),now_text()))
+            self.db.execute("""INSERT INTO templates(name,list_type,file_path,sheet_name,headers_json,mapping_json,created_at) VALUES(?,?,?,?,?,?,?)""",
+                (Path(path).stem,list_type,str(local_path),info["sheet"],json.dumps(info["headers"],ensure_ascii=False),json.dumps({"header_row":info["header_row"]},ensure_ascii=False),now_text()))
             tid=self.db.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-            self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (f"active_template:{list_type}",str(tid)))
-            messagebox.showinfo("Format tanımlandı",
-                f"Format yerel kütüphaneye kaydedildi.\nListe: {list_type}\nSayfa: {sheet_info['sheet']}\nBaşlık satırı: {sheet_info['header_row']}\nEşleştirilen alan: {len(mapping)}\n\nYeni resmî format geldiğinde eski sürümü silmeden tekrar ekleyebilirsiniz.")
-        except Exception as ex:messagebox.showerror("Format tanımlama hatası",str(ex))
-
+            self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(f"active_template:{list_type}",str(tid)))
+            messagebox.showinfo("Excel formatı kaydedildi",f"Dosyanın kendisi şablon olarak saklandı.\nListe: {list_type}\nSayfa: {info['sheet']}\nBaşlık satırı tahmini: {info['header_row']}\n\nSütun eşleştirme ekranı açılmadı.")
+        except Exception as ex:messagebox.showerror("Format kaydetme hatası",str(ex))
     def show_template_depot(self):
         """Central repository for user-provided official Excel list formats."""
         c=self.page("Excel Şablon Deposu","Her liste türünün Excel dosyasını bir defa ekleyin. Şablonlar korunur; listeler uygulama içinde ayrı ayrı hazırlanır.")

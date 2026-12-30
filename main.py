@@ -1401,6 +1401,7 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Excel Şablonu Yükle",command=self.load_template).pack(side="left",padx=5)
         ttk.Button(bar,text="Şablon Kütüphanesi",command=self.show_template_library).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(self.current_case_id,self.current_list_type)).pack(side="left",padx=5)
+        ttk.Button(bar,text="PDF / XML Aktar",command=lambda:self.import_files(self.current_case_id,self.current_list_type)).pack(side="left",padx=5)
         if list_type=="Yüklenilen KDV" or list_type.endswith("· Yüklenilen KDV"):
             ttk.Button(bar,text="＋ İndirilecek KDV'den Seç",command=self.select_purchases_for_loaded).pack(side="left",padx=5)
         ttk.Button(bar,text="Excel'e Aktar",command=self.export_list).pack(side="left",padx=5)
@@ -1414,6 +1415,8 @@ class KdvApp(tk.Tk):
         headings=("Kayıt","Fatura No","Tarih","Satıcı","VKN/TCKN","Açıklama","Matrah","KDV %","KDV","Ödenecek","Karalama / Not")
         self.grid=self.tree(c,columns,headings,height=24)
         self.grid.bind("<Double-1>",self.edit_grid_cell)
+        self.grid.bind("<Button-1>",self.set_grid_active_column,add="+")
+        self.grid.bind("<Return>",self.edit_selected_grid_cell)
         if list_type=="Yüklenilen KDV" or list_type.endswith("· Yüklenilen KDV"): self.grid.bind("<Button-3>",self.show_invoice_context_menu)
         for key in ("<Control-c>","<Control-C>"): self.grid.bind(key,self.copy_grid_selection)
         for key in ("<Control-v>","<Control-V>"): self.grid.bind(key,self.paste_grid_clipboard)
@@ -1559,20 +1562,58 @@ class KdvApp(tk.Tk):
                 if item in getattr(self,"_grid_all_items",[]):self._grid_all_items.remove(item)
             self.dirty=True;self.update_grid_totals()
 
+    def set_grid_active_column(self,event):
+        col=self.grid.identify_column(event.x)
+        if col and col!="#0":
+            try:self._active_grid_column=max(1,int(col[1:])-1)
+            except Exception:pass
+
+    def edit_selected_grid_cell(self,event=None):
+        selected=self.grid.selection()
+        if not selected:return "break"
+        item=selected[0]
+        col_index=max(1,min(getattr(self,"_active_grid_column",1),len(self.grid["columns"])-1))
+        col=f"#{col_index+1}"
+        bbox=self.grid.bbox(item,col)
+        if not bbox:return "break"
+        x,y,w,h=bbox
+        proxy=type("GridEditEvent",(),{"x":x+min(8,w//2),"y":y+h//2})()
+        return self.edit_grid_cell(proxy)
+
     def edit_grid_cell(self,event):
-        item=self.grid.identify_row(event.y);col=self.grid.identify_column(event.x)
-        if not item or col=="#1":return
-        x,y,w,h=self.grid.bbox(item,col);idx=int(col[1:])-1
+        item=self.grid.identify_row(event.y) if hasattr(event,"y") else ""
+        col=self.grid.identify_column(event.x) if hasattr(event,"x") else ""
+        if not item:
+            selected=self.grid.selection()
+            item=selected[0] if selected else ""
+        if not item:return "break"
+        if not col or col=="#1":col=f"#{getattr(self,'_active_grid_column',1)+1}"
+        if col=="#1":return "break"
+        x,y,w,h=self.grid.bbox(item,col)
+        idx=int(col[1:])-1
         self._active_grid_column=idx
         self._grid_undo.append(self._grid_snapshot());self._grid_redo=[]
         old=self.grid.item(item,"values")[idx]
         entry=tk.Entry(self.grid);entry.place(x=x,y=y,width=w,height=h);entry.insert(0,old);entry.focus()
-        def commit(_=None):
+        def commit(move_next=False):
+            if not entry.winfo_exists():return
             values=list(self.grid.item(item,"values"));values[idx]=entry.get()
             self.grid.item(item,values=values);entry.destroy();self.dirty=True;self.update_grid_totals()
-        entry.bind("<Return>",commit);entry.bind("<FocusOut>",commit);entry.bind("<Escape>",lambda e:entry.destroy())
-        entry.bind("<Tab>",lambda e:(commit(),"break"))
+            if move_next:
+                children=self.grid.get_children()
+                try:pos=children.index(item)
+                except ValueError:pos=-1
+                if pos+1>=len(children):
+                    self.add_grid_row();children=self.grid.get_children();next_item=children[-1]
+                else:next_item=children[pos+1]
+                self.grid.selection_set(next_item);self.grid.focus(next_item);self.grid.see(next_item)
+                self.grid.after(40,self.edit_selected_grid_cell)
+        entry.bind("<Return>",lambda e:(commit(True),"break"))
+        entry.bind("<FocusOut>",lambda e:commit(False))
+        entry.bind("<Escape>",lambda e:entry.destroy())
+        entry.bind("<Tab>",lambda e:(commit(False),"break"))
         entry.bind("<Control-a>",lambda e:(entry.select_range(0,"end"),"break"))
+        return "break"
 
     def save_current_grid(self):
         if getattr(self,"template_grid_mode",False) and getattr(self,"template_grid",None) is not None:

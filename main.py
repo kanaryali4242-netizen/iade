@@ -1189,12 +1189,17 @@ class KdvApp(tk.Tk):
         self.template_grid.bind("<Button-1>",self.template_grid_click,add="+")
         self.template_grid.bind("<Return>",self.template_grid_begin_edit)
         self.template_grid.bind("<Double-1>",self.template_grid_begin_edit)
+        for key in ("<Left>","<Right>","<Up>","<Down>"):
+            self.template_grid.bind(key,self.template_grid_move)
+        self.template_grid.bind("<Home>",lambda e:self.template_grid_jump("home"))
+        self.template_grid.bind("<End>",lambda e:self.template_grid_jump("end"))
         self.template_grid.bind("<Control-c>",self.template_grid_copy)
         self.template_grid.bind("<Control-v>",self.template_grid_paste)
         self.template_grid.bind("<Delete>",self.template_grid_clear)
         self.template_grid.bind("<Control-s>",lambda e:(self.save_template_grid(),"break"))
         self._template_active_col=0
         self._template_editor=None
+        self._template_cell_outline=None
         self._template_all_items=[]
         self._template_mapping=suggest_mapping([h for _,h in columns])
         # Convert the canonical field mapping from header positions to the visible column index.
@@ -1217,6 +1222,9 @@ class KdvApp(tk.Tk):
             item=self.template_grid.insert("","end",values=vals,tags=("review",) if r["review_required"] else ())
             self._template_all_items.append(item)
         self.template_grid.tag_configure("review",background="#fff0ed")
+        self.template_grid.tag_configure("stripe",background="#f6f8fb")
+        for index,item in enumerate(self._template_all_items):
+            if index % 2: self.template_grid.item(item,tags=("stripe",))
         if not rows:
             for _ in range(3):self.add_template_grid_row()
         self.dirty=False
@@ -1224,9 +1232,66 @@ class KdvApp(tk.Tk):
 
     def template_grid_click(self,event):
         col=self.template_grid.identify_column(event.x)
+        row=self.template_grid.identify_row(event.y)
         if col and col!="#0":
             try:self._template_active_col=max(0,int(col[1:])-1)
             except Exception:pass
+        if row:
+            self.template_grid.selection_set(row)
+            self.template_grid.focus(row)
+            self.template_grid.after_idle(self._template_draw_cell_outline)
+
+    def _template_draw_cell_outline(self):
+        grid=getattr(self,"template_grid",None)
+        if grid is None or not grid.winfo_exists():return
+        item=grid.focus() or (grid.selection()[0] if grid.selection() else None)
+        if not item:return
+        if self._template_cell_outline is None or not self._template_cell_outline.winfo_exists():
+            self._template_cell_outline=tk.Frame(grid,bg="",highlightbackground="#2878bd",highlightthickness=2,bd=0)
+        try:
+            worksheet_col=self.template_columns[self._template_active_col][0]
+            bbox=grid.bbox(item,f"c{worksheet_col}")
+            if not bbox:
+                self._template_cell_outline.place_forget();return
+            x,y,w,h=bbox
+            self._template_cell_outline.place(x=x,y=y,width=w,height=h)
+            self._template_cell_outline.lift()
+        except Exception:
+            try:self._template_cell_outline.place_forget()
+            except Exception:pass
+
+    def template_grid_move(self,event):
+        if self._template_editor is not None:
+            try:self._template_editor.event_generate("<FocusOut>")
+            except Exception:pass
+        items=list(self.template_grid.get_children())
+        if not items:return "break"
+        current=self.template_grid.focus() or (self.template_grid.selection()[0] if self.template_grid.selection() else items[0])
+        try:row=items.index(current)
+        except ValueError:row=0
+        col=self._template_active_col
+        if event.keysym=="Left":col=max(0,col-1)
+        elif event.keysym=="Right":col=min(len(self.template_columns)-1,col+1)
+        elif event.keysym=="Up":row=max(0,row-1)
+        elif event.keysym=="Down":row=min(len(items)-1,row+1)
+        self._template_active_col=col
+        target=items[row]
+        self.template_grid.selection_set(target)
+        self.template_grid.focus(target)
+        self.template_grid.see(target)
+        self.template_grid.after_idle(self._template_draw_cell_outline)
+        return "break"
+
+    def template_grid_jump(self,where):
+        items=list(self.template_grid.get_children())
+        if not items:return "break"
+        current=self.template_grid.focus() or items[0]
+        try:row=items.index(current)
+        except ValueError:row=0
+        self._template_active_col=0 if where=="home" else len(self.template_columns)-1
+        self.template_grid.selection_set(items[row]);self.template_grid.focus(items[row])
+        self.template_grid.after_idle(self._template_draw_cell_outline)
+        return "break"
 
     def add_template_grid_row(self):
         if not getattr(self,"template_grid",None):return
@@ -1235,6 +1300,7 @@ class KdvApp(tk.Tk):
         self._template_all_items.append(item)
         self.template_grid.selection_set(item);self.template_grid.focus(item)
         self.dirty=True
+        self.template_grid.after_idle(self._template_draw_cell_outline)
         return item
 
     def delete_template_grid_row(self):
@@ -1277,6 +1343,7 @@ class KdvApp(tk.Tk):
             vals[visible_col]=entry.get()
             self.template_grid.item(item,values=vals)
             entry.destroy();self._template_editor=None;self.dirty=True
+            self.template_grid.after_idle(self._template_draw_cell_outline)
             if move_next:
                 children=self.template_grid.get_children()
                 try:index=children.index(item)

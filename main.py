@@ -230,37 +230,67 @@ class InvoiceImporter:
 
     @staticmethod
     def from_pdf(path):
+        """Read selectable PDF text only. Image-only PDFs are deliberately not OCRed."""
         if PdfReader is None:raise RuntimeError("PDF okumak için pypdf paketi kurulu değil.")
-        reader=PdfReader(str(path));text="\n".join((p.extract_text() or "") for p in reader.pages)
-        if len(text.strip())<30:
-            try:
-                from pdf2image import convert_from_path
-                import pytesseract
-                images=convert_from_path(str(path),dpi=220,first_page=1,last_page=min(len(reader.pages),8))
-                text="\n".join(pytesseract.image_to_string(img,lang="tur+eng") for img in images)
-            except Exception as ex:
-                raise RuntimeError("PDF metin içermiyor; taranmış belge OCR gerektiriyor. Windows'ta Tesseract OCR ve Poppler kurulu olmalı. Ayrıntı: "+str(ex))
-        def match(pattern):
-            m=re.search(pattern,text,re.I|re.M);return clean_text(m.group(1)) if m else ""
-        def amount(pattern):
-            raw=match(pattern)
-            try:return float(money(raw)) if raw else 0.0
+        reader=PdfReader(str(path))
+        page_text=[]
+        for page in reader.pages:
+            try:page_text.append(page.extract_text(extraction_mode="layout") or "")
+            except TypeError:page_text.append(page.extract_text() or "")
+        text="\n".join(page_text)
+        if len(re.sub(r"\s+","",text))<30:
+            raise RuntimeError("Bu PDF içinde seçilebilir/kopyalanabilir metin bulunamadı. Taranmış veya resim olarak kaydedilmiş PDF olduğu için aktarılmadı. OCR kullanılmıyor.")
+        def clean_line(value):return clean_text(value).strip(" :：|")
+        def first(pattern,flags=re.I|re.M):
+            m=re.search(pattern,text,flags)
+            return clean_line(m.group(1)) if m else ""
+        def parse_amount(raw):
+            if not raw:return 0.0
+            try:return float(money(raw))
             except Exception:return 0.0
-        taxid=match(r"(?:VKN|TCKN|Vergi Kimlik No)\s*[:：]?\s*(\d{10,11})")
+        def labeled_amount(pattern):return parse_amount(first(pattern))
+        def find_tax_id(label_pattern):return first(label_pattern+r"\s*[:：]?\s*(\d{10,11})")
+        def table_description_lines():
+            lines=[re.sub(r"\s{2,}"," | ",x.strip()) for x in text.splitlines() if x.strip()]
+            out=[];in_table=False
+            header_words=("mal hizmet","mal/hizmet","açıklama","ürün/hizmet","ürün hizmet")
+            stop_words=("mal hizmet toplam","hesaplanan kdv","vergiler dahil","ödenecek tutar","genel toplam","kdv matrahı")
+            for line in lines:
+                low=line.casefold()
+                if any(w in low for w in header_words) and any(w in low for w in ("kdv","miktar","birim fiyat","tutar","matrah")):
+                    in_table=True;continue
+                if in_table and any(w in low for w in stop_words):break
+                if in_table:
+                    nums=re.findall(r"(?<![A-Za-z])(?:\d{1,3}(?:[. ]\d{3})*|\d+)(?:,\d{2,4})?(?!\w)",line)
+                    desc=re.sub(r"\s*\|\s*"," ",line)
+                    for n in nums:desc=desc.replace(n," ",1)
+                    desc=clean_line(desc)
+                    if desc and re.search(r"[A-Za-zÇĞİÖŞÜçğıöşü]",desc):out.append(desc)
+            return "; ".join(dict.fromkeys(out))
+        invoice_no=first(r"(?:Fatura\s*(?:No|Numarası)|Belge\s*(?:No|Numarası)|Invoice\s*No)\s*[:：]?\s*([A-Z0-9][A-Z0-9./_-]+)")
+        invoice_date=first(r"(?:Fatura\s*Tarihi|Düzenlenme\s*Tarihi|Belge\s*Tarihi|Issue\s*Date)\s*[:：]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{4})")
+        seller_tax_id=find_tax_id(r"(?:VKN|TCKN|Vergi\s*Kimlik\s*(?:No|Numarası)|Vergi\s*No)")
+        buyer_tax_id=find_tax_id(r"(?:Alıcı\s*(?:VKN|TCKN)|Müşteri\s*(?:VKN|TCKN))")
+        seller_name=first(r"(?:Satıcı\s*(?:Unvanı|Ünvanı)?|Firma\s*(?:Unvanı|Ünvanı)|Düzenleyen)\s*[:：]?\s*([^\n]+)")
+        buyer_name=first(r"(?:Alıcı\s*(?:Unvanı|Ünvanı)?|Müşteri\s*(?:Unvanı|Ünvanı)?|Sayın)\s*[:：]?\s*([^\n]+)")
+        description=table_description_lines() or first(r"(?:Mal\s*/?\s*Hizmet\s*(?:Açıklaması|Adı)?|Açıklama)\s*[:：]?\s*([^\n]+)")
+        base=labeled_amount(r"(?:Mal\s*/?\s*Hizmet\s*Toplam\s*Tutarı|KDV\s*Matrahı|Vergiye\s*Tabi\s*Tutar|Matrah)\s*[:：]?\s*([\d. ]+,\d{2}|\d+(?:[.,]\d{2})?)")
+        vat=labeled_amount(r"(?:Hesaplanan\s*KDV|KDV\s*Toplamı|Toplam\s*KDV)\s*[:：]?\s*([\d. ]+,\d{2}|\d+(?:[.,]\d{2})?)")
+        payable=labeled_amount(r"(?:Ödenecek\s*Tutar|Vergiler\s*Dahil\s*Toplam|Genel\s*Toplam|Ödenecek\s*Toplam)\s*[:：]?\s*([\d. ]+,\d{2}|\d+(?:[.,]\d{2})?)")
+        rates=[]
+        for raw in re.findall(r"(\d{1,2}(?:[.,]\d+)?)\s*%",text):
+            try:
+                value=float(raw.replace(",", "."))
+                if 0<=value<=100 and value not in rates:rates.append(value)
+            except ValueError:pass
         return {"source_file":str(path),"source_type":"PDF",
-            "ettn":match(r"(?:ETTN|UUID)\s*[:：]?\s*([A-F0-9-]{20,})"),
-            "invoice_no":match(r"(?:Fatura\s*No|Belge\s*No)\s*[:：]?\s*([A-Z0-9-]+)"),
-            "invoice_date":match(r"(?:Fatura\s*Tarihi|Düzenlenme\s*Tarihi)\s*[:：]?\s*(\d{2}[./-]\d{2}[./-]\d{4})"),
-            "seller_name":match(r"(?:Satıcı|Firma Ünvanı)\s*[:：]?\s*(.+)"),
-            "seller_tax_id":taxid,
-            "buyer_name":match(r"(?:Alıcı|Müşteri|Sayın)\s*[:：]?\s*(.+)"),
-            "buyer_tax_id":match(r"(?:Alıcı VKN|Alıcı TCKN|Müşteri VKN|Vergi Kimlik No)\s*[:：]?\s*(\d{10,11})"),
-            "description":match(r"(?:Mal Hizmet|Açıklama)\s*[:：]?\s*(.+)"),
-            "taxable_amount":amount(r"(?:Mal Hizmet Toplam Tutarı|Matrah)\s*[:：]?\s*([\d.,]+)"),
-            "vat_amount":amount(r"(?:Hesaplanan KDV|KDV Toplamı)\s*[:：]?\s*([\d.,]+)"),
-            "payable_total":amount(r"(?:Ödenecek Tutar|Vergiler Dahil Toplam)\s*[:：]?\s*([\d.,]+)"),
-            "raw_data":text[:500000]}
-
+            "ettn":first(r"(?:ETTN|UUID)\s*[:：]?\s*([A-F0-9-]{20,})"),
+            "invoice_no":invoice_no,"invoice_date":invoice_date,
+            "seller_name":seller_name,"seller_tax_id":seller_tax_id,
+            "buyer_name":buyer_name,"buyer_tax_id":buyer_tax_id,
+            "description":description,"taxable_amount":base,
+            "vat_rate":rates[0] if len(rates)==1 else 0,
+            "vat_amount":vat,"payable_total":payable,"raw_data":text[:500000]}
 class KdvApp(tk.Tk):
     def __init__(self):
         super().__init__()

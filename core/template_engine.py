@@ -22,16 +22,16 @@ FIELD_LABELS = {
 }
 
 ALIASES = {
-    "invoice_no": ["fatura no", "fatura numarasi", "fatura belge no", "belge no", "belge numarasi", "sira no", "evrak no"],
-    "invoice_date": ["fatura tarihi", "belge tarihi", "duzenlenme tarihi", "fatura duzenleme tarihi", "tarih"],
-    "seller": ["satici unvani", "satici adi", "satici", "satici firma", "firma unvani", "firma adi", "unvan", "adi soyadi"],
-    "tax_id": ["satici vkn", "satici tckn", "satici vergi kimlik no", "vkn tckn", "vkn/tckn", "vergi kimlik no", "tc kimlik no", "vergi no"],
+    "invoice_no": ["fatura no", "fatura numarasi", "fatura belge no", "belge no", "belge numarasi", "sira no", "evrak no", "alis faturasinin sira no su", "alis faturasinin sira no'su"],
+    "invoice_date": ["fatura tarihi", "belge tarihi", "duzenlenme tarihi", "fatura duzenleme tarihi", "tarih", "alis faturasinin tarihi"],
+    "seller": ["satici unvani", "satici adi", "satici", "satici firma", "firma unvani", "firma adi", "unvan", "adi soyadi", "saticinin adi soyadi unvani"],
+    "tax_id": ["satici vkn", "satici tckn", "satici vergi kimlik no", "vkn tckn", "vkn/tckn", "vergi kimlik no", "tc kimlik no", "vergi no", "saticinin vergi kimlik numarasi tc kimlik numarasi"],
     "buyer": ["alici unvani", "alici adi", "musteri unvani", "musteri adi", "alici", "musteri"],
     "buyer_tax_id": ["alici vkn", "alici tckn", "alici vkn tckn", "alici vergi kimlik no", "musteri vkn", "musteri tckn"],
-    "description": ["mal hizmet", "mal veya hizmet", "aciklama", "mal hizmet cinsi", "urun adi", "hizmet adi"],
-    "base": ["matrah", "kdv matrahi", "kdv haric tutar", "vergiye tabi tutar", "mal hizmet tutari", "mal hizmet bedeli", "tutar"],
+    "description": ["mal hizmet", "mal veya hizmet", "aciklama", "mal hizmet cinsi", "urun adi", "hizmet adi", "alinan mal ve veya hizmetin cinsi"],
+    "base": ["matrah", "kdv matrahi", "kdv haric tutar", "vergiye tabi tutar", "mal hizmet tutari", "mal hizmet bedeli", "tutar", "alinan mal ve veya hizmetin kdv haric tutari", "alis faturasinin kdv haric tutari"],
     "rate": ["kdv orani", "kdv %", "kdv oran (%)", "oran", "vergi orani"],
-    "vat": ["kdv tutari", "hesaplanan kdv", "indirilecek kdv", "kdv miktari", "kdv"],
+    "vat": ["kdv tutari", "hesaplanan kdv", "indirilecek kdv", "kdv miktari", "kdv", "kdv si", "alis faturasinin kdv si"],
     "payable": ["odenecek tutar", "genel toplam", "toplam tutar", "vergi dahil toplam", "fatura tutari", "kdv dahil tutar"],
 }
 

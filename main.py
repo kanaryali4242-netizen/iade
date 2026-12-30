@@ -1071,7 +1071,8 @@ class KdvApp(tk.Tk):
                             (case_id,list_type,json.dumps(row,ensure_ascii=False),cur.lastrowid,review_required,now_text()))
                         imported+=1
             wb.close()
-            messagebox.showinfo("Excel aktarımı",f"Aktarılan: {imported}\nFatura numarası bulunmadığı için atlanan: {skipped}\nAçıklama, matrah veya KDV alanları boşsa kayıtlar yine alınır.")
+            review_count=self.db.rows("SELECT COUNT(*) n FROM list_rows WHERE case_id=? AND list_type=? AND review_required=1",(case_id,list_type))[0]["n"]
+            messagebox.showinfo("Excel aktarımı",f"Aktarılan satır: {imported}\nMükerrer atlanan: {skipped}\nKontrol işaretli satır: {review_count}\n\nEksik veya hatalı olabilecek satırlar silinmedi; uygulama içinde açıp düzeltebilirsiniz.")
             if self.current_case_id==case_id and self.current_list_type==list_type:self.open_list(list_type,case_id)
         except Exception as ex:messagebox.showerror("Excel aktarım hatası",str(ex))
 

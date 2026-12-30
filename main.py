@@ -779,12 +779,63 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Klasör Seç ve Tara",command=lambda:self.import_folder(mp[var.get()],target.get())).pack(side="left",padx=6)
         ttk.Button(bar,text="Tek PDF / XML",command=lambda:self.import_files(mp[var.get()],target.get())).pack(side="left")
         ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(mp[var.get()],target.get())).pack(side="left",padx=6)
+        ttk.Button(bar,text="Şablonla Liste Oluştur",command=self.create_list_from_imported_invoices,style="Accent.TButton").pack(side="left",padx=6)
         self.import_log=tk.Text(c,height=22,wrap="word",font=("Consolas",9),bg="#fbfcfd",relief="flat")
         self.import_log.pack(fill="both",expand=True,padx=14,pady=(0,14))
         self.import_log.insert("end","PDF / XML / Excel belgeleri tek merkezden seçilen listeye aktarılır.\n"
             "Taranmış PDF için OCR bileşenleri gerekir; OCR bulunamazsa belge atlanmaz, hata günlüğüne açıklama yazılır.\n"
             "Aynı ETTN veya aynı fatura kimliği tekrar kaydedilmez.\n")
 
+    def create_list_from_imported_invoices(self):
+        """Create a selected Excel list directly from saved invoice/list data."""
+        if load_workbook is None:
+            return messagebox.showerror("Eksik paket","Excel şablonu oluşturmak için openpyxl kurulu değil.")
+        templates=self.db.rows("SELECT * FROM templates ORDER BY list_type,name,id DESC")
+        if not templates:
+            return messagebox.showinfo("Şablon bulunamadı","Önce İade Listeleri ekranında ilgili listeyi açıp Excel Şablonu Yükle ile resmî formatı tanımlayın.")
+        win=tk.Toplevel(self);win.title("Faturalardan Şablonlu Liste Oluştur");win.geometry("760x360")
+        win.transient(self);win.grab_set()
+        tk.Label(win,text="İade dosyası",bg="white",font=("Segoe UI",9,"bold")).pack(anchor="w",padx=18,pady=(18,4))
+        case_var,case_map=self.case_selector(win)
+        if not case_map:
+            win.destroy()
+            return messagebox.showinfo("İade dosyası yok","Önce bir iade dosyası oluşturun.")
+        tk.Label(win,text="Kullanılacak liste ve Excel şablonu",bg="white",font=("Segoe UI",9,"bold")).pack(anchor="w",padx=18,pady=(18,4))
+        labels={f'{t["list_type"]}  —  {t["name"]}  (ID: {t["id"]})':t for t in templates}
+        choice=tk.StringVar(value=next(iter(labels)))
+        ttk.Combobox(win,textvariable=choice,values=list(labels),state="readonly").pack(fill="x",padx=18)
+        tk.Label(win,text="Seçilen listeye aktarılmış fatura kayıtları, şablondaki kayıtlı alan eşleştirmelerine göre doldurulur.",bg="white",fg=COLORS["muted"],wraplength=700,justify="left").pack(anchor="w",padx=18,pady=12)
+        def create():
+            template=labels.get(choice.get())
+            case_id=case_map.get(case_var.get())
+            if not template or not case_id:
+                return messagebox.showwarning("Seçim gerekli","İade dosyası ve şablon seçin.",parent=win)
+            source_rows=self.db.rows("SELECT row_data FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(case_id,template["list_type"]))
+            records=[]
+            for row in source_rows:
+                try: records.append(json.loads(row["row_data"] or "{}"))
+                except Exception: pass
+            if not records:
+                return messagebox.showwarning("Fatura bulunamadı",f'"{template["list_type"]}" listesinde aktarılmış kayıt bulunamadı. Önce faturaları Fatura Aktarma Merkezi üzerinden aynı listeye aktarın.',parent=win)
+            source=Path(template["file_path"])
+            if not source.exists():
+                return messagebox.showerror("Şablon bulunamadı","Kayıtlı şablon dosyası bilgisayarda bulunamadı. Şablon Kütüphanesi üzerinden yeniden yükleyin.",parent=win)
+            try:
+                cfg=json.loads(template["mapping_json"] or "{}")
+                mapping=cfg.get("mapping",cfg)
+                if not mapping:
+                    return messagebox.showwarning("Alan eşleştirmesi eksik","Bu şablonda alan eşleştirmesi bulunmuyor. Şablon Kütüphanesi üzerinden eşleştirmeyi tamamlayın.",parent=win)
+                output=filedialog.asksaveasfilename(parent=win,defaultextension=".xlsx",initialfile=f'{template["list_type"]}.xlsx',filetypes=[("Excel çalışma kitabı","*.xlsx")])
+                if not output:return
+                populate_template(source,output,template["sheet_name"],mapping,records,start_row=int(cfg.get("header_row",1))+1)
+                self.db.audit("template_export",template["id"],"create",f'case_id={case_id}',f'{template["list_type"]} | {len(records)} kayıt | {output}')
+                win.destroy()
+                messagebox.showinfo("Liste oluşturuldu",f'{len(records)} kayıt seçtiğiniz Excel şablonuna aktarıldı. Liste: {template["list_type"]}. Şablon: {template["name"]}. Şablon biçimi korundu; çıktıyı açıp kontrol edin.')
+            except Exception as ex:
+                messagebox.showerror("Liste oluşturma hatası",str(ex),parent=win)
+        buttons=tk.Frame(win,bg="white");buttons.pack(fill="x",padx=18,pady=18)
+        ttk.Button(buttons,text="Listeyi Oluştur",command=create,style="Accent.TButton").pack(side="left")
+        ttk.Button(buttons,text="Vazgeç",command=win.destroy).pack(side="right")
     def import_files(self,case_id,list_type="İndirilecek KDV"):
         paths=filedialog.askopenfilenames(title="Fatura dosyalarını seç",filetypes=[("Fatura dosyaları","*.xml *.pdf"),("Tümü","*.*")])
         if paths:self.process_import(case_id,paths,list_type)

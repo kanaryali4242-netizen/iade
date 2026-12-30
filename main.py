@@ -1135,10 +1135,12 @@ class KdvApp(tk.Tk):
         self.grid.bind("<Delete>",self.clear_grid_cells)
         self._grid_undo=[];self._grid_redo=[];self._active_grid_column=1
         self.grid_rows=[];self._grid_all_items=[]
+        self.grid.tag_configure("review",background="#fff0ed")
         for r in self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,list_type)):
             d=json.loads(r["row_data"])
             vals=[r["id"]]+[d.get(k,"") for k in columns[1:-1]]+[r["internal_note"]]
-            item=self.grid.insert("","end",values=vals);self._grid_all_items.append(item)
+            item=self.grid.insert("","end",values=vals,tags=("review",) if r["review_required"] else ())
+            self._grid_all_items.append(item)
             self.grid_rows.append((r["id"],d,r["internal_note"]))
         self._build_grid_totals(c)
         self.dirty=False
@@ -1300,6 +1302,7 @@ class KdvApp(tk.Tk):
                         continue
                     data={k:vals[i+1] for i,k in enumerate(keys)}
                     row_data=json.dumps(data,ensure_ascii=False)
+                    review_required=1 if (not clean_text(data.get("invoice_no")) or not normalize_date(data.get("invoice_date")) or len(normalize_tax_id(data.get("tax_id"))) not in (10,11)) else 0
                     row_id=str(vals[0]).strip()
                     matches=self.db.conn.execute("""SELECT id FROM invoices
                         WHERE case_id=? AND invoice_no=? AND invoice_date=?
@@ -1313,7 +1316,6 @@ class KdvApp(tk.Tk):
                             (rid,self.current_case_id,self.current_list_type)).fetchone()
                         linked_id=existing["source_invoice_id"] if existing else None
                         effective_invoice_id=linked_id or source_invoice_id
-                        review_required=0
                         if linked_id:
                             inv=self.db.conn.execute("SELECT * FROM invoices WHERE id=? AND case_id=?",(linked_id,self.current_case_id)).fetchone()
                             if inv:
@@ -1358,9 +1360,9 @@ class KdvApp(tk.Tk):
                             retained_ids.append(rid)
                             continue
                     cur=self.db.conn.execute(
-                        """INSERT INTO list_rows(case_id,list_type,row_data,internal_note,source_invoice_id,created_at)
-                           VALUES(?,?,?,?,?,?)""",
-                        (self.current_case_id,self.current_list_type,row_data,vals[10],source_invoice_id,now_text()))
+                        """INSERT INTO list_rows(case_id,list_type,row_data,internal_note,source_invoice_id,review_required,created_at)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        (self.current_case_id,self.current_list_type,row_data,vals[10],source_invoice_id,review_required,now_text()))
                     new_id=cur.lastrowid
                     vals[0]=new_id
                     grid.item(item,values=vals)

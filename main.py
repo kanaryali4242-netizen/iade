@@ -949,7 +949,7 @@ class KdvApp(tk.Tk):
                 initialfile=f'{template["list_type"]}.xlsx',filetypes=[("Excel çalışma kitabı","*.xlsx")])
             if not output:return
             try:
-                populate_template(str(source),output,template["sheet_name"],mapping,records,start_row=int(cfg.get("header_row",1))+1)
+                populate_template(str(source),output,template["sheet_name"],None,records,start_row=int(cfg.get("header_row",1))+1)
                 self.db.audit("template_export",template["id"],"create",f"case_id={case_id}",
                     f'{template["list_type"]} | {len(records)} kayıt | {output}')
                 win.destroy()
@@ -1581,7 +1581,7 @@ class KdvApp(tk.Tk):
             header_row=int(cfg.get("header_row",1))
             rows=self.db.rows("SELECT row_data FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,self.current_list_type))
             records=[json.loads(r["row_data"] or "{}") for r in rows]
-            populate_template(template["file_path"],path,template["sheet_name"],mapping,records,start_row=header_row+1)
+            populate_template(template["file_path"],path,template["sheet_name"],None,records,start_row=header_row+1)
             messagebox.showinfo("Excel hazır",f"{len(records)} kayıt seçilen resmî formatta dışa aktarıldı.\nŞablonun sayfaları ve mevcut biçimlendirmesi korundu.\nİç notlar resmî çıktıya alınmadı.")
         except Exception as ex:messagebox.showerror("Dışa aktarma hatası",str(ex))
 

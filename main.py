@@ -279,56 +279,93 @@ class KdvApp(tk.Tk):
         style = ttk.Style(self)
         try: style.theme_use("clam")
         except Exception: pass
-        style.configure("Treeview", background="white", fieldbackground="white",
-                        foreground=COLORS["text"], rowheight=32, borderwidth=1, relief="solid")
-        style.configure("Treeview.Heading", background="#e9eef4", foreground=COLORS["text"],
-                        font=("Segoe UI", 9, "bold"), padding=8)
-        style.map("Treeview", background=[("selected", "#dce9f7")],
-                  foreground=[("selected", COLORS["text"])])
-        style.configure("TButton", font=("Segoe UI", 9), padding=(10, 7))
-        style.configure("Accent.TButton", background=COLORS["accent"], foreground="white",
-                        font=("Segoe UI", 9, "bold"))
-        style.configure("TEntry", padding=6)
-        style.configure("TCombobox", padding=5)
+        style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff",
+                        foreground=COLORS["text"], rowheight=34, borderwidth=1, relief="solid",
+                        font=("Segoe UI", 9))
+        style.configure("Treeview.Heading", background="#edf2f7", foreground="#263548",
+                        font=("Segoe UI", 9, "bold"), padding=(9, 10), relief="solid")
+        style.map("Treeview", background=[("selected", "#dcecff")],
+                  foreground=[("selected", "#17263c")])
+        style.configure("TButton", font=("Segoe UI", 9), padding=(12, 8),
+                        background="#ffffff", foreground="#253247", borderwidth=1)
+        style.map("TButton", background=[("active", "#edf5fc")])
+        style.configure("Accent.TButton", background="#1769aa", foreground="white",
+                        font=("Segoe UI", 9, "bold"), padding=(13, 9))
+        style.map("Accent.TButton", background=[("active", "#0f568f")])
+        style.configure("TEntry", padding=7)
+        style.configure("TCombobox", padding=6)
 
     def _build_shell(self):
-        self.header = tk.Frame(self, bg=COLORS["navy"], height=66)
+        self.configure(bg="#f4f6f9")
+        self.header = tk.Frame(self, bg="#ffffff", height=86,
+                               highlightbackground="#dce2e9", highlightthickness=1)
         self.header.pack(fill="x")
-        tk.Label(self.header, text="KDV  /  İADE ASİSTANI", bg=COLORS["navy"],
-                 fg="white", font=("Segoe UI", 17, "bold")).pack(side="left", padx=22, pady=15)
-        tk.Label(self.header, text="YEREL ÇALIŞMA ALANI  •  MEVZUAT ODAKLI",
-                 bg=COLORS["navy"], fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="right", padx=22)
-        self.body = tk.Frame(self, bg=COLORS["bg"])
+        self.header.pack_propagate(False)
+        brand = tk.Frame(self.header, bg="#ffffff")
+        brand.pack(side="left", padx=22, pady=12)
+        tk.Label(brand, text="⚖", bg="#ffffff", fg="#1769aa",
+                 font=("Segoe UI Symbol", 27, "bold")).pack(side="left", padx=(0, 12))
+        brand_text = tk.Frame(brand, bg="#ffffff")
+        brand_text.pack(side="left")
+        tk.Label(brand_text, text="KDV İADE ASİSTANI", bg="#ffffff", fg="#17263c",
+                 font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        tk.Label(brand_text, text="Muhasebenin Güvenilir Yardımcısı", bg="#ffffff",
+                 fg="#718096", font=("Segoe UI", 9)).pack(anchor="w", pady=(2, 0))
+        context = tk.Frame(self.header, bg="#ffffff")
+        context.pack(side="right", padx=20, pady=14)
+        latest = self.db.rows("""SELECT c.title,t.name,c.period_start,c.period_end
+            FROM refund_cases c JOIN taxpayers t ON t.id=c.taxpayer_id
+            ORDER BY c.id DESC LIMIT 1""")
+        taxpayer = latest[0]["name"] if latest else "Seçilmedi"
+        period = (f'{latest[0]["period_start"]} – {latest[0]["period_end"]}' if latest else "Henüz dosya yok")
+        for caption, value in [("SEÇİLİ MÜKELLEF", taxpayer), ("İADE DÖNEMİ", period),
+                               ("SON İŞLEM", datetime.now().strftime("%d.%m.%Y %H:%M"))]:
+            cell = tk.Frame(context, bg="#ffffff")
+            cell.pack(side="left", padx=17)
+            tk.Label(cell, text=caption, bg="#ffffff", fg="#8491a2",
+                     font=("Segoe UI", 8, "bold")).pack(anchor="w")
+            tk.Label(cell, text=value, bg="#ffffff", fg="#253247",
+                     font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(4, 0))
+            tk.Frame(context, bg="#e2e7ed", width=1, height=42).pack(side="left", padx=2)
+        self.body = tk.Frame(self, bg="#f4f6f9")
         self.body.pack(fill="both", expand=True)
-        self.sidebar = tk.Frame(self.body, bg=COLORS["navy2"], width=62)
+        self.sidebar = tk.Frame(self.body, bg="#ffffff", width=220,
+                                highlightbackground="#dce2e9", highlightthickness=1)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
-        self.sidebar.bind("<Enter>", lambda _e: self.sidebar.configure(width=235))
-        self.sidebar.bind("<Leave>", lambda _e: self.sidebar.configure(width=62))
-        self.workspace = tk.Frame(self.body, bg=COLORS["bg"])
+        self.workspace = tk.Frame(self.body, bg="#f4f6f9")
         self.workspace.pack(side="left", fill="both", expand=True)
         nav = [
-            ("Ana Menü", self.show_dashboard),
-            ("Mükellef Yönetimi", self.show_taxpayers),
-            ("İade Dosyaları", self.show_cases),
-            ("Fatura Aktarma Merkezi", self.show_import),
-            ("İade Listeleri", self.show_lists),
-            ("İade Tanımlamaları", self.show_refund_definitions),
-            ("Karşıt İnceleme Takip", self.show_counterparties),
-            ("Mevzuat ve Kural Kütüphanesi", self.show_rules),
-            ("Kontrol Merkezi", self.show_controls),
-            ("Raporlama / Dışa Aktarım", self.show_reports),
-            ("Yedekleme / Geri Yükleme", self.show_backup),
+            ("⌂   Ana Menü", self.show_dashboard),
+            ("♙   Mükellef Yönetimi", self.show_taxpayers),
+            ("▣   İade Dosyaları", self.show_cases),
+            ("⇧   Fatura Aktarma Merkezi", self.show_import),
+            ("▤   İade Listeleri", self.show_lists),
+            ("⚙   İade Tanımlamaları", self.show_refund_definitions),
+            ("◎   Karşıt İnceleme Takip", self.show_counterparties),
+            ("§   Mevzuat ve Kural Kütüphanesi", self.show_rules),
+            ("✓   Kontrol Merkezi", self.show_controls),
+            ("▥   Raporlama / Dışa Aktarım", self.show_reports),
+            ("▣   Yedekleme / Geri Yükleme", self.show_backup),
         ]
-        for label, command in nav:
+        self.nav_buttons = []
+        for index, (label, command) in enumerate(nav):
             b = tk.Button(self.sidebar, text=label, command=command, anchor="w",
-                          bg=COLORS["navy2"], fg="white", activebackground="#344b68",
-                          activeforeground="white", relief="flat", padx=18, pady=13,
-                          font=("Segoe UI", 9))
-            b.pack(fill="x", padx=5, pady=2)
-            b.bind("<Enter>", lambda _e: self.sidebar.configure(width=235))
-        self.status = tk.Label(self, text=f"Veritabanı: {DB_PATH}", anchor="w",
-                               bg="#e8edf3", fg=COLORS["muted"], padx=12, pady=6,
+                          bg="#ffffff", fg="#344256", activebackground="#eaf3fb",
+                          activeforeground="#155f9b", relief="flat", padx=16, pady=12,
+                          font=("Segoe UI", 9, "bold" if index == 0 else "normal"),
+                          cursor="hand2")
+            b.pack(fill="x", padx=9, pady=2)
+            b.bind("<Enter>", lambda e, w=b: w.configure(bg="#edf5fc"))
+            b.bind("<Leave>", lambda e, w=b: w.configure(bg="#ffffff"))
+            self.nav_buttons.append(b)
+        tk.Frame(self.sidebar, bg="#e6ebf1", height=1).pack(fill="x", padx=12, pady=12)
+        tk.Label(self.sidebar, text="●  SİSTEM DURUMU", bg="#ffffff", fg="#23845b",
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(4, 2))
+        tk.Label(self.sidebar, text="Yerel veritabanı bağlı", bg="#ffffff", fg="#718096",
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=18)
+        self.status = tk.Label(self, text=f"●  Veritabanı bağlı   |   Sürüm {APP_VERSION}   |   Yerel çalışma alanı: {APP_DIR}",
+                               anchor="w", bg="#e9eef4", fg="#64748b", padx=14, pady=7,
                                font=("Segoe UI", 8))
         self.status.pack(fill="x", side="bottom")
 
@@ -370,28 +407,100 @@ class KdvApp(tk.Tk):
         return frame
 
     def show_dashboard(self):
-        c = self.page("Ana Menü", "KDV iade dosyalarınızı, listelerinizi ve inceleme süreçlerinizi tek çalışma alanından yönetin.")
+        c = self.page("Genel Bakış", "İade süreçlerinizin güncel durumunu tek ekrandan takip edin.")
         if c is None: return
+        c.configure(bg="#f4f6f9", highlightthickness=0)
         stats = [
-            ("Mükellef", self.db.rows("SELECT COUNT(*) n FROM taxpayers WHERE archived=0")[0]["n"], "Aktif kayıt"),
-            ("İade dosyası", self.db.rows("SELECT COUNT(*) n FROM refund_cases")[0]["n"], "Açılmış dosya"),
-            ("Fatura", self.db.rows("SELECT COUNT(*) n FROM invoices")[0]["n"], "Aktarılan / kaydedilen"),
-            ("Karşıt inceleme", self.db.rows("SELECT COUNT(*) n FROM counterparties")[0]["n"], "Takip kaydı"),
+            ("TOPLAM İADE DOSYASI", self.db.rows("SELECT COUNT(*) n FROM refund_cases")[0]["n"], "Açılmış çalışma dosyası", "#1769aa"),
+            ("TOPLAM FATURA", self.db.rows("SELECT COUNT(*) n FROM invoices")[0]["n"], "Aktarılan / kaydedilen belge", "#23845b"),
+            ("KONTROL BEKLEYEN", self.db.rows("SELECT COUNT(*) n FROM invoices WHERE invoice_no='' OR invoice_date='' OR seller_tax_id=''")[0]["n"], "Eksik temel bilgisi bulunan fatura", "#d98216"),
+            ("KARŞIT İNCELEME", self.db.rows("SELECT COUNT(*) n FROM counterparties WHERE status<>'Tamamlandı'")[0]["n"], "Açık takip kaydı", "#52657d"),
         ]
-        row = tk.Frame(c, bg="white"); row.pack(fill="x", padx=18, pady=18)
-        for title, val, note in stats:
-            self.card(row, title, val, note).pack(side="left", fill="x", expand=True, padx=7)
-        note = tk.Frame(c, bg="#fff8ed", highlightbackground="#f0d7b6", highlightthickness=1)
-        note.pack(fill="x", padx=25, pady=10)
-        tk.Label(note, text="MEVZUAT GÜVENLİĞİ", bg="#fff8ed", fg="#8c5415",
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 4))
-        tk.Label(note, text="Mevzuat kuralları kaynak ve yürürlük tarihiyle kaydedilir. Doğrulanmamış kurallar otomatik uygunluk sonucu üretmez.",
-                 bg="#fff8ed", fg="#654b2d", wraplength=950, justify="left",
-                 font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(0, 12))
-        actions = tk.Frame(c, bg="white"); actions.pack(fill="x", padx=25, pady=16)
-        for label, cmd in [("＋ Yeni Mükellef", self.add_taxpayer), ("＋ Yeni İade Dosyası", self.add_case),
-                           ("Fatura Aktar", self.show_import), ("Kontrolleri Aç", self.show_controls)]:
-            ttk.Button(actions, text=label, command=cmd).pack(side="left", padx=5)
+        cards = tk.Frame(c, bg="#f4f6f9")
+        cards.pack(fill="x", padx=14, pady=(12, 10))
+        for title, value, note, accent in stats:
+            card = tk.Frame(cards, bg="#ffffff", highlightbackground="#dce2e9", highlightthickness=1)
+            card.pack(side="left", fill="both", expand=True, padx=5)
+            tk.Frame(card, bg=accent, height=4).pack(fill="x")
+            tk.Label(card, text=title, bg="#ffffff", fg="#718096",
+                     font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=14, pady=(12, 4))
+            tk.Label(card, text=f"{value:,}".replace(",", "."), bg="#ffffff", fg="#1d2b3d",
+                     font=("Segoe UI", 23, "bold")).pack(anchor="w", padx=14)
+            tk.Label(card, text=note, bg="#ffffff", fg="#8793a2",
+                     font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(3, 13))
+        quick = tk.Frame(c, bg="#ffffff", highlightbackground="#dce2e9", highlightthickness=1)
+        quick.pack(fill="x", padx=19, pady=(0, 10))
+        tk.Label(quick, text="HIZLI İŞLEMLER", bg="#ffffff", fg="#263548",
+                 font=("Segoe UI", 10, "bold")).pack(side="left", padx=14, pady=12)
+        for label, cmd in [("＋ Yeni Mükellef", self.add_taxpayer),
+                           ("＋ Yeni İade Dosyası", self.add_case),
+                           ("⇧ Fatura Aktar", self.show_import),
+                           ("✓ Kontrol Merkezi", self.show_controls)]:
+            ttk.Button(quick, text=label, command=cmd).pack(side="left", padx=5, pady=8)
+        table_panel = tk.Frame(c, bg="#ffffff", highlightbackground="#dce2e9", highlightthickness=1)
+        table_panel.pack(fill="both", expand=True, padx=19, pady=(0, 10))
+        top = tk.Frame(table_panel, bg="#ffffff")
+        top.pack(fill="x", padx=12, pady=(10, 2))
+        tk.Label(top, text="Son Fatura Kayıtları", bg="#ffffff", fg="#263548",
+                 font=("Segoe UI", 12, "bold")).pack(side="left")
+        tk.Label(top, text="En son eklenen 8 kayıt", bg="#ffffff", fg="#8793a2",
+                 font=("Segoe UI", 8)).pack(side="right", padx=8)
+        searchrow = tk.Frame(table_panel, bg="#ffffff")
+        searchrow.pack(fill="x", padx=10, pady=(4, 0))
+        search = tk.StringVar()
+        ent = ttk.Entry(searchrow, textvariable=search, width=34)
+        ent.pack(side="right", padx=4, pady=5)
+        tk.Label(searchrow, text="Fatura no, mükellef veya satıcı ara", bg="#ffffff",
+                 fg="#718096", font=("Segoe UI", 8)).pack(side="right", padx=5)
+        wrap = tk.Frame(table_panel, bg="#ffffff")
+        wrap.pack(fill="both", expand=True, padx=4, pady=(0, 6))
+        cols=("invoice_no","invoice_date","taxpayer","seller","base","vat","payable","case_title")
+        tv=ttk.Treeview(wrap,columns=cols,show="headings",height=8)
+        for col,head,width in zip(cols,("Fatura No","Tarih","Mükellef","Satıcı Ünvanı","Matrah (TL)","KDV (TL)","Ödenecek (TL)","İade Dosyası"),(165,100,180,200,120,110,130,180)):
+            tv.heading(col,text=head);tv.column(col,width=width,minwidth=85,anchor="w")
+        sy=ttk.Scrollbar(wrap,orient="vertical",command=tv.yview)
+        sx=ttk.Scrollbar(wrap,orient="horizontal",command=tv.xview)
+        tv.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
+        tv.grid(row=0,column=0,sticky="nsew");sy.grid(row=0,column=1,sticky="ns");sx.grid(row=1,column=0,sticky="ew")
+        wrap.rowconfigure(0,weight=1);wrap.columnconfigure(0,weight=1)
+        rows=self.db.rows("""SELECT i.*,t.name taxpayer,c.title case_title FROM invoices i
+            JOIN refund_cases c ON c.id=i.case_id JOIN taxpayers t ON t.id=c.taxpayer_id
+            ORDER BY i.id DESC LIMIT 8""")
+        def fmt(v):
+            try:return f"{float(v or 0):,.2f}".replace(",","X").replace(".",",").replace("X",".")
+            except Exception:return "0,00"
+        for r in rows:
+            tv.insert("","end",values=(r["invoice_no"],r["invoice_date"],r["taxpayer"],r["seller_name"],
+                fmt(r["taxable_amount"]),fmt(r["vat_amount"]),fmt(r["payable_total"]),r["case_title"]))
+        def filter_rows(*_):
+            q=search.get().casefold()
+            for item in tv.get_children():
+                values=tv.item(item,"values")
+                tv.detach(item) if q and not any(q in str(v).casefold() for v in values) else tv.reattach(item,"","end")
+        search.trace_add("write",filter_rows)
+        bottom=tk.Frame(c,bg="#f4f6f9")
+        bottom.pack(fill="x",padx=14,pady=(0,12))
+        left=tk.Frame(bottom,bg="#ffffff",highlightbackground="#dce2e9",highlightthickness=1)
+        left.pack(side="left",fill="both",expand=True,padx=5)
+        tk.Label(left,text="Son İşlemler",bg="#ffffff",fg="#263548",
+                 font=("Segoe UI",11,"bold")).pack(anchor="w",padx=12,pady=(10,5))
+        activity=self.db.rows("SELECT action,entity_type,created_at FROM audit_log ORDER BY id DESC LIMIT 5")
+        if activity:
+            for a in activity:
+                line=tk.Frame(left,bg="#ffffff");line.pack(fill="x",padx=12,pady=3)
+                tk.Label(line,text=a["created_at"],bg="#ffffff",fg="#718096",
+                         font=("Segoe UI",8),width=20,anchor="w").pack(side="left")
+                tk.Label(line,text=f'{a["entity_type"]} · {a["action"]}',bg="#ffffff",
+                         fg="#344256",font=("Segoe UI",9)).pack(side="left")
+        else:
+            tk.Label(left,text="Henüz kaydedilmiş işlem bulunmuyor.",bg="#ffffff",
+                     fg="#8793a2",font=("Segoe UI",9)).pack(anchor="w",padx=12,pady=8)
+        right=tk.Frame(bottom,bg="#ffffff",highlightbackground="#dce2e9",highlightthickness=1)
+        right.pack(side="left",fill="both",expand=True,padx=5)
+        tk.Label(right,text="Çalışma Notları",bg="#ffffff",fg="#263548",
+                 font=("Segoe UI",11,"bold")).pack(anchor="w",padx=12,pady=(10,5))
+        tk.Label(right,text="•  Fatura aktarımlarından sonra Kontrol Merkezi'ni çalıştırın.\n•  Resmî liste şablonlarını İade Tanımlamaları ve Şablon Kütüphanesi üzerinden yönetin.\n•  Düzenli olarak veritabanı yedeği alın.",
+                 bg="#ffffff",fg="#526174",justify="left",font=("Segoe UI",9)).pack(anchor="w",padx=12,pady=(0,10))
 
     def tree(self, parent, columns, headings, height=16):
         wrap = tk.Frame(parent, bg="white", highlightbackground=COLORS["line"], highlightthickness=1, bd=1, relief="solid")

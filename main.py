@@ -1200,9 +1200,8 @@ class KdvApp(tk.Tk):
         # Convert the canonical field mapping from header positions to the visible column index.
         self._template_field_to_visible={}
         for field,one_based in self._template_mapping.items():
-            real_col=one_based
-            for visible,(col,_) in enumerate(columns):
-                if col==real_col:self._template_field_to_visible[field]=visible;break
+            # suggest_mapping indexes the compact visible-header list, not worksheet column numbers.
+            self._template_field_to_visible[field]=one_based-1
         rows=self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(case_id,list_type))
         for r in rows:
             data=json.loads(r["row_data"] or "{}")
@@ -1859,24 +1858,35 @@ class KdvApp(tk.Tk):
         if not self.save_current_grid():return
         if load_workbook is None:return messagebox.showerror("Eksik paket","openpyxl kurulu değil.")
         templates=self.db.rows("SELECT * FROM templates WHERE list_type=? ORDER BY id DESC",(self.current_list_type,))
-        if not templates:return messagebox.showinfo("Format gerekli","Önce ilgili listenin Excel formatını yükleyin. Sütun eşleştirmesi kullanıcıdan istenmez.")
+        if not templates:return messagebox.showinfo("Format gerekli","Önce ilgili listenin Excel formatını yükleyin.")
         setting=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{self.current_list_type}",))
         template_id=int(setting[0]["value"]) if setting else templates[0]["id"]
         chosen=self.db.rows("SELECT * FROM templates WHERE id=? AND list_type=?",(template_id,self.current_list_type))
-        if not chosen:template=templates[0]
-        else:template=chosen[0]
-        if not Path(template["file_path"]).exists():
-            return messagebox.showerror("Format dosyası bulunamadı","Seçili formatın yerel dosyası bulunamadı. Format Kütüphanesi'nden yeni bir kopya ekleyin.")
+        template=chosen[0] if chosen else templates[0]
+        source=Path(template["file_path"])
+        if not source.exists():return messagebox.showerror("Format dosyası bulunamadı",str(source))
         path=filedialog.asksaveasfilename(defaultextension=".xlsx",initialfile=f"{self.current_list_type}.xlsx",filetypes=[("Excel","*.xlsx")])
         if not path:return
         try:
             cfg=json.loads(template["mapping_json"] or "{}")
-            mapping=cfg.get("mapping",cfg)
-            header_row=int(cfg.get("header_row",1))
-            rows=self.db.rows("SELECT row_data FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(self.current_case_id,self.current_list_type))
+            header_row=int(cfg.get("header_row",4))
+            rows=self.db.rows("SELECT row_data FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",
+                (self.current_case_id,self.current_list_type))
             records=[json.loads(r["row_data"] or "{}") for r in rows]
-            populate_template(template["file_path"],path,template["sheet_name"],None,records,start_row=header_row+1)
-            messagebox.showinfo("Excel hazır",f"{len(records)} kayıt seçilen resmî formatta dışa aktarıldı.\nŞablonun sayfaları ve mevcut biçimlendirmesi korundu.\nİç notlar resmî çıktıya alınmadı.")
+            populate_template(str(source),path,template["sheet_name"],None,records,start_row=header_row+1)
+            # Overlay every cell explicitly entered in the in-app template grid, including
+            # official columns that are not part of the normalized invoice model.
+            wb=load_workbook(path,keep_vba=source.suffix.lower()==".xlsm")
+            ws=wb[template["sheet_name"]]
+            headers=[clean_text(ws.cell(header_row,col).value) for col in range(1,ws.max_column+1)]
+            for offset,record in enumerate(records):
+                row_no=header_row+1+offset
+                custom=record.get("__template_values",{}) if isinstance(record.get("__template_values",{}),dict) else {}
+                for col,header in enumerate(headers,1):
+                    if header and header in custom and custom[header] not in (None,""):
+                        ws.cell(row_no,col).value=custom[header]
+            wb.save(path);wb.close()
+            messagebox.showinfo("Excel hazır",f"{len(records)} kayıt seçtiğin şablona aktarıldı.\nŞablonun tüm çalışma sayfaları ve mevcut biçimlendirmesi kaynak dosyadan korundu.\nİç notlar resmî çıktıya alınmadı.")
         except Exception as ex:messagebox.showerror("Dışa aktarma hatası",str(ex))
 
     def select_purchases_for_loaded(self):

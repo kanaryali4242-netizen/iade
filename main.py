@@ -431,6 +431,14 @@ class KdvApp(tk.Tk):
             widget.bind("<Enter>",self._sidebar_pointer_enter,add="+")
             widget.bind("<Leave>",self._sidebar_pointer_leave,add="+")
         self._apply_sidebar_state()
+        self.status = tk.Label(self, text=f"●  Veritabanı bağlı   |   Sürüm {APP_VERSION}   |   Yerel çalışma alanı: {APP_DIR}",
+                               anchor="w", bg="#e9eef4", fg="#64748b", padx=14, pady=7,
+                               font=("Segoe UI", 8))
+        self.status.pack(fill="x", side="bottom")
+
+    def _apply_sidebar_state(self):
+        # Initialize the sidebar in its collapsed state before the first page is shown.
+        self._set_sidebar_expanded(False)
 
     def _sidebar_pointer_enter(self,event=None):
         if self._sidebar_collapse_job:
@@ -502,10 +510,6 @@ class KdvApp(tk.Tk):
             except Exception:inside=False
             self._set_sidebar_expanded(inside)
         return "break"
-        self.status = tk.Label(self, text=f"●  Veritabanı bağlı   |   Sürüm {APP_VERSION}   |   Yerel çalışma alanı: {APP_DIR}",
-                               anchor="w", bg="#e9eef4", fg="#64748b", padx=14, pady=7,
-                               font=("Segoe UI", 8))
-        self.status.pack(fill="x", side="bottom")
 
     def clear_workspace(self):
         if self.dirty:

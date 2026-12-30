@@ -756,7 +756,7 @@ class KdvApp(tk.Tk):
             chosen=lv.selection()
             if not chosen:return messagebox.showinfo("Liste seçin","Açmak için bir liste seçin.",parent=win)
             nm=lv.item(chosen[0],"values")[0];self.current_transaction_id=tid;self.current_transaction_code=code
-            win.destroy();self.open_list(f"{code} · {nm}",self.current_case_id)
+            win.destroy();self.open_list(nm,self.current_case_id)
         ttk.Button(win,text="Seçili Listeyi Aç",command=op,style="Accent.TButton").pack(pady=10)
 
     def case_selector(self,parent):
@@ -957,7 +957,8 @@ class KdvApp(tk.Tk):
         req=self.db.rows("""SELECT list_type FROM list_requirements WHERE refund_type IN ('Genel',?)
             AND verification_status='Resmî kaynakla doğrulandı' AND valid_from<=?
             AND (valid_to='' OR valid_to>=?)""",(case["refund_type"],case["period_start"],case["period_end"]))
-        dynamic_types=list(dict.fromkeys(self.LIST_TYPES+[r["list_type"] for r in req]))
+        configured=[r["list_name"] for r in self.db.rows("SELECT DISTINCT list_name FROM refund_definition_lists ORDER BY list_name")]
+        dynamic_types=list(dict.fromkeys(self.LIST_TYPES+configured+[r["list_type"] for r in req]))
         self.list_var=tk.StringVar(value=self.LIST_TYPES[1])
         ttk.Combobox(c,textvariable=self.list_var,values=dynamic_types,state="readonly",width=45).pack(anchor="w",padx=20)
         ttk.Button(c,text="Seçili dosya için doğrulanmış liste gereksinimlerini göster",

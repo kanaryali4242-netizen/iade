@@ -22,17 +22,17 @@ FIELD_LABELS = {
 }
 
 ALIASES = {
-    "invoice_no": ["fatura no", "fatura numarasi", "belge no", "belge numarasi", "sira no", "evrak no"],
-    "invoice_date": ["fatura tarihi", "belge tarihi", "duzenlenme tarihi", "tarih"],
-    "seller": ["satici unvani", "satici adi", "satici", "firma unvani", "firma adi", "unvan", "adi soyadi"],
+    "invoice_no": ["fatura no", "fatura numarasi", "fatura belge no", "belge no", "belge numarasi", "sira no", "evrak no"],
+    "invoice_date": ["fatura tarihi", "belge tarihi", "duzenlenme tarihi", "fatura duzenleme tarihi", "tarih"],
+    "seller": ["satici unvani", "satici adi", "satici", "satici firma", "firma unvani", "firma adi", "unvan", "adi soyadi"],
     "tax_id": ["satici vkn", "satici tckn", "satici vergi kimlik no", "vkn tckn", "vkn/tckn", "vergi kimlik no", "tc kimlik no", "vergi no"],
     "buyer": ["alici unvani", "alici adi", "musteri unvani", "musteri adi", "alici", "musteri"],
     "buyer_tax_id": ["alici vkn", "alici tckn", "alici vkn tckn", "alici vergi kimlik no", "musteri vkn", "musteri tckn"],
     "description": ["mal hizmet", "mal veya hizmet", "aciklama", "mal hizmet cinsi", "urun adi", "hizmet adi"],
-    "base": ["matrah", "kdv matrahi", "vergiye tabi tutar", "mal hizmet tutari", "tutar"],
-    "rate": ["kdv orani", "kdv %", "oran", "vergi orani"],
-    "vat": ["kdv tutari", "hesaplanan kdv", "indirilecek kdv", "kdv"],
-    "payable": ["odenecek tutar", "genel toplam", "toplam tutar", "vergi dahil toplam", "fatura tutari"],
+    "base": ["matrah", "kdv matrahi", "kdv haric tutar", "vergiye tabi tutar", "mal hizmet tutari", "mal hizmet bedeli", "tutar"],
+    "rate": ["kdv orani", "kdv %", "kdv oran (%)", "oran", "vergi orani"],
+    "vat": ["kdv tutari", "hesaplanan kdv", "indirilecek kdv", "kdv miktari", "kdv"],
+    "payable": ["odenecek tutar", "genel toplam", "toplam tutar", "vergi dahil toplam", "fatura tutari", "kdv dahil tutar"],
 }
 
 
@@ -109,7 +109,11 @@ def validate_mapping(mapping, max_column):
 
 
 def populate_template(source_path, output_path, sheet_name, mapping, records, start_row=2):
-    """Preserve workbook sheets/styles and fill only explicitly mapped columns."""
+    """Fill a user-provided workbook using automatic header recognition only.
+
+    The mapping argument is retained for backwards compatibility but is ignored:
+    output templates are never configured through a manual mapping dialog.
+    """
     source = Path(source_path)
     keep_vba = source.suffix.lower() == ".xlsm"
     wb = load_workbook(source, keep_vba=keep_vba)
@@ -117,20 +121,24 @@ def populate_template(source_path, output_path, sheet_name, mapping, records, st
         if sheet_name not in wb.sheetnames:
             raise ValueError(f"Sayfa bulunamadı: {sheet_name}")
         ws = wb[sheet_name]
-        mapping = validate_mapping(mapping, ws.max_column)
+        header_row = max(1, int(start_row) - 1)
+        headers = [ws.cell(header_row, col).value for col in range(1, ws.max_column + 1)]
+        auto_mapping = suggest_mapping(headers)
+        if not auto_mapping:
+            raise ValueError("Şablonun başlık satırında tanınan fatura alanı bulunamadı. Bu Excel formatının gerçek örneği incelenerek uygulamaya özel başlık tanımları eklenmeli; kullanıcıdan eşleştirme istenmeyecek.")
         prototype_row = max(1, int(start_row))
         for offset, record in enumerate(records):
             row_no = int(start_row) + offset
             if row_no > ws.max_row and prototype_row <= ws.max_row:
                 for col in range(1, ws.max_column + 1):
-                    src = ws.cell(prototype_row, col)
-                    dst = ws.cell(row_no, col)
-                    if not isinstance(src, MergedCell) and not isinstance(dst, MergedCell):
-                        if src.has_style:
-                            dst._style = src._style
-                        if src.number_format:
-                            dst.number_format = src.number_format
-            for field, col in mapping.items():
+                    src_cell = ws.cell(prototype_row, col)
+                    dst_cell = ws.cell(row_no, col)
+                    if not isinstance(src_cell, MergedCell) and not isinstance(dst_cell, MergedCell):
+                        if src_cell.has_style:
+                            dst_cell._style = src_cell._style
+                        if src_cell.number_format:
+                            dst_cell.number_format = src_cell.number_format
+            for field, col in auto_mapping.items():
                 ws.cell(row_no, int(col)).value = record.get(field, "")
         wb.save(output_path)
     finally:

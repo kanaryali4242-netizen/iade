@@ -374,42 +374,134 @@ class KdvApp(tk.Tk):
             tk.Frame(context, bg="#e2e7ed", width=1, height=42).pack(side="left", padx=2)
         self.body = tk.Frame(self, bg="#f4f6f9")
         self.body.pack(fill="both", expand=True)
-        self.sidebar = tk.Frame(self.body, bg="#ffffff", width=220,
+        self.sidebar = tk.Frame(self.body, bg="#ffffff", width=68,
                                 highlightbackground="#dce2e9", highlightthickness=1)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
         self.workspace = tk.Frame(self.body, bg="#f4f6f9")
         self.workspace.pack(side="left", fill="both", expand=True)
+        self._sidebar_expanded = False
+        self._sidebar_pinned = False
+        self._sidebar_collapse_job = None
+        self._sidebar_width_collapsed = 68
+        self._sidebar_width_expanded = 236
+        self._sidebar_bg_widgets = []
         nav = [
-            ("⌂   Ana Menü", self.show_dashboard),
-            ("♙   Mükellef Yönetimi", self.show_taxpayers),
-            ("▣   İade Dosyaları", self.show_cases),
-            ("⇧   Fatura Aktarma Merkezi", self.show_import),
-            ("▤   İade Listeleri", self.show_lists),
-            ("▧   Excel Şablon Deposu", self.show_template_depot),
-            ("⚙   İade Tanımlamaları", self.show_refund_definitions),
-            ("◎   Karşıt İnceleme Takip", self.show_counterparties),
-            ("§   Mevzuat ve Kural Kütüphanesi", self.show_rules),
-            ("✓   Kontrol Merkezi", self.show_controls),
-            ("▥   Raporlama / Dışa Aktarım", self.show_reports),
-            ("▣   Yedekleme / Geri Yükleme", self.show_backup),
+            ("⌂", "Ana Menü", self.show_dashboard),
+            ("♙", "Mükellef Yönetimi", self.show_taxpayers),
+            ("▣", "İade Dosyaları", self.show_cases),
+            ("⇧", "Fatura Aktarma Merkezi", self.show_import),
+            ("▤", "İade Listeleri", self.show_lists),
+            ("▧", "Excel Şablon Deposu", self.show_template_depot),
+            ("⚙", "İade Tanımlamaları", self.show_refund_definitions),
+            ("◎", "Karşıt İnceleme Takip", self.show_counterparties),
+            ("§", "Mevzuat ve Kural Kütüphanesi", self.show_rules),
+            ("✓", "Kontrol Merkezi", self.show_controls),
+            ("▥", "Raporlama / Dışa Aktarım", self.show_reports),
+            ("▣", "Yedekleme / Geri Yükleme", self.show_backup),
         ]
         self.nav_buttons = []
-        for index, (label, command) in enumerate(nav):
-            b = tk.Button(self.sidebar, text=label, command=command, anchor="w",
-                          bg="#ffffff", fg="#344256", activebackground="#eaf3fb",
-                          activeforeground="#155f9b", relief="flat", padx=16, pady=12,
-                          font=("Segoe UI", 9, "bold" if index == 0 else "normal"),
-                          cursor="hand2")
-            b.pack(fill="x", padx=9, pady=2)
-            b.bind("<Enter>", lambda e, w=b: w.configure(bg="#edf5fc"))
-            b.bind("<Leave>", lambda e, w=b: w.configure(bg="#ffffff"))
+        first_row=tk.Frame(self.sidebar,bg="#ffffff")
+        first_row.pack(fill="x",padx=5,pady=(8,5))
+        self.home_button=tk.Button(first_row,text="⌂  Ana Menü",command=self.show_dashboard,
+            anchor="w",bg="#ffffff",fg="#344256",activebackground="#eaf3fb",
+            relief="flat",padx=10,pady=12,font=("Segoe UI",9,"bold"),cursor="hand2")
+        self.home_button.pack(side="left",fill="x",expand=True)
+        self.menu_toggle=tk.Button(first_row,text="☰",command=self.toggle_sidebar,
+            bg="#ffffff",fg="#344256",activebackground="#eaf3fb",relief="flat",
+            padx=10,pady=10,font=("Segoe UI",13,"bold"),cursor="hand2")
+        self.menu_toggle.pack(side="right")
+        self.nav_buttons.append(self.home_button)
+        for icon,label,command in nav[1:]:
+            b=tk.Button(self.sidebar,text=f"{icon}   {label}",command=command,anchor="w",
+                bg="#ffffff",fg="#344256",activebackground="#eaf3fb",
+                activeforeground="#155f9b",relief="flat",padx=16,pady=12,
+                font=("Segoe UI",9),cursor="hand2")
+            b.pack(fill="x",padx=7,pady=2)
             self.nav_buttons.append(b)
-        tk.Frame(self.sidebar, bg="#e6ebf1", height=1).pack(fill="x", padx=12, pady=12)
-        tk.Label(self.sidebar, text="●  SİSTEM DURUMU", bg="#ffffff", fg="#23845b",
-                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(4, 2))
-        tk.Label(self.sidebar, text="Yerel veritabanı bağlı", bg="#ffffff", fg="#718096",
-                 font=("Segoe UI", 8)).pack(anchor="w", padx=18)
+        self.sidebar_divider=tk.Frame(self.sidebar,bg="#e6ebf1",height=1)
+        self.sidebar_divider.pack(fill="x",padx=12,pady=12)
+        self.sidebar_status_title=tk.Label(self.sidebar,text="●  SİSTEM DURUMU",bg="#ffffff",
+            fg="#23845b",font=("Segoe UI",8,"bold"))
+        self.sidebar_status_title.pack(anchor="w",padx=18,pady=(4,2))
+        self.sidebar_status_text=tk.Label(self.sidebar,text="Yerel veritabanı bağlı",bg="#ffffff",
+            fg="#718096",font=("Segoe UI",8))
+        self.sidebar_status_text.pack(anchor="w",padx=18)
+        for widget in [self.sidebar,self.home_button,self.menu_toggle,*self.nav_buttons[1:]]:
+            widget.bind("<Enter>",self._sidebar_pointer_enter,add="+")
+            widget.bind("<Leave>",self._sidebar_pointer_leave,add="+")
+        self._apply_sidebar_state()
+
+    def _sidebar_pointer_enter(self,event=None):
+        if self._sidebar_collapse_job:
+            try:self.after_cancel(self._sidebar_collapse_job)
+            except Exception:pass
+            self._sidebar_collapse_job=None
+        if not self._sidebar_pinned:self._set_sidebar_expanded(True)
+
+    def _sidebar_pointer_leave(self,event=None):
+        if self._sidebar_pinned:return
+        if self._sidebar_collapse_job:
+            try:self.after_cancel(self._sidebar_collapse_job)
+            except Exception:pass
+        self._sidebar_collapse_job=self.after(180,self._collapse_sidebar_if_outside)
+
+    def _collapse_sidebar_if_outside(self):
+        self._sidebar_collapse_job=None
+        if self._sidebar_pinned:return
+        try:
+            widget=self.winfo_containing(self.winfo_pointerx(),self.winfo_pointery())
+            while widget is not None:
+                if widget is self.sidebar:
+                    return
+                widget=widget.master
+        except Exception:pass
+        self._set_sidebar_expanded(False)
+
+    def _set_sidebar_expanded(self,expanded):
+        self._sidebar_expanded=bool(expanded)
+        self.sidebar.configure(width=self._sidebar_width_expanded if expanded else self._sidebar_width_collapsed)
+        for index,button in enumerate(self.nav_buttons):
+            if index==0:
+                button.configure(text="⌂  Ana Menü" if expanded else "⌂")
+                button.configure(anchor="w" if expanded else "center",padx=10 if expanded else 0)
+            else:
+                icon,label,_=([("♙","Mükellef Yönetimi",None),("▣","İade Dosyaları",None),
+                    ("⇧","Fatura Aktarma Merkezi",None),("▤","İade Listeleri",None),
+                    ("▧","Excel Şablon Deposu",None),("⚙","İade Tanımlamaları",None),
+                    ("◎","Karşıt İnceleme Takip",None),("§","Mevzuat ve Kural Kütüphanesi",None),
+                    ("✓","Kontrol Merkezi",None),("▥","Raporlama / Dışa Aktarım",None),
+                    ("▣","Yedekleme / Geri Yükleme",None)])[index-1]
+                button.configure(text=f"{icon}   {label}" if expanded else icon,
+                                 anchor="w" if expanded else "center",padx=16 if expanded else 0)
+        self.menu_toggle.configure(text="☰")
+        if expanded:
+            self.sidebar_divider.pack_configure(padx=12)
+            self.sidebar_status_title.configure(text="●  SİSTEM DURUMU")
+            self.sidebar_status_text.configure(text="Yerel veritabanı bağlı")
+            self.sidebar_status_title.pack_configure(anchor="w",padx=18)
+            self.sidebar_status_text.pack_configure(anchor="w",padx=18)
+        else:
+            self.sidebar_divider.pack_configure(padx=8)
+            self.sidebar_status_title.configure(text="●")
+            self.sidebar_status_text.configure(text="")
+            self.sidebar_status_title.pack_configure(anchor="center",padx=0)
+            self.sidebar_status_text.pack_configure(anchor="center",padx=0)
+
+    def toggle_sidebar(self):
+        self._sidebar_pinned=not self._sidebar_pinned
+        if self._sidebar_pinned:
+            self._set_sidebar_expanded(True)
+        else:
+            try:
+                widget=self.winfo_containing(self.winfo_pointerx(),self.winfo_pointery())
+                inside=False
+                while widget is not None:
+                    if widget is self.sidebar:inside=True;break
+                    widget=widget.master
+            except Exception:inside=False
+            self._set_sidebar_expanded(inside)
+        return "break"
         self.status = tk.Label(self, text=f"●  Veritabanı bağlı   |   Sürüm {APP_VERSION}   |   Yerel çalışma alanı: {APP_DIR}",
                                anchor="w", bg="#e9eef4", fg="#64748b", padx=14, pady=7,
                                font=("Segoe UI", 8))
@@ -1111,24 +1203,48 @@ class KdvApp(tk.Tk):
 
     LIST_TYPES=["Satış Fatura Listesi","İndirilecek KDV","Yüklenilen KDV","İhraç Kayıtlı Satış Listesi","Gümrük Beyannameleri","Diğer İade Listeleri"]
     def show_lists(self):
-        c=self.page("İade Listeleri","Önce iade dosyasını, ardından çalışacağınız listeyi seçin.")
+        c=self.page("İade Listeleri","Yüklediğiniz Excel şablonlarından çalışacağınız listeyi seçin.")
         if c is None:return
         bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=14)
         tk.Label(bar,text="İade dosyası:",bg="white").pack(side="left")
         var,mp=self.case_selector(bar)
         if not mp:return tk.Label(c,text="Önce iade dosyası oluşturun.",bg="white").pack(pady=30)
-        ttk.Button(bar,text="Listeyi Aç",command=lambda:self.open_list(self.list_var.get(),mp[var.get()])).pack(side="left",padx=6)
-        case=self.db.rows("SELECT refund_type,period_start,period_end FROM refund_cases WHERE id=?",(mp[var.get()],))[0]
-        req=self.db.rows("""SELECT list_type FROM list_requirements WHERE refund_type IN ('Genel',?)
-            AND verification_status='Resmî kaynakla doğrulandı' AND valid_from<=?
-            AND (valid_to='' OR valid_to>=?)""",(case["refund_type"],case["period_start"],case["period_end"]))
-        configured=[r["list_name"] for r in self.db.rows("SELECT DISTINCT list_name FROM refund_definition_lists ORDER BY list_name")]
-        dynamic_types=list(dict.fromkeys(self.LIST_TYPES+configured+[r["list_type"] for r in req]))
-        self.list_var=tk.StringVar(value=self.LIST_TYPES[1])
-        ttk.Combobox(c,textvariable=self.list_var,values=dynamic_types,state="readonly",width=45).pack(anchor="w",padx=20)
-        ttk.Button(c,text="Seçili dosya için doğrulanmış liste gereksinimlerini göster",
-            command=lambda:self.show_case_list_requirements(mp[var.get()])).pack(anchor="w",padx=20,pady=8)
-        tk.Label(c,text="Liste tablosu, seçimden sonra çalışma alanını kaplayacak şekilde açılır.",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=20,pady=12)
+        ttk.Button(bar,text="Şablon Deposuna Git",command=self.show_template_depot).pack(side="right",padx=4)
+        tk.Label(c,text="Yalnızca Excel Şablon Deposuna eklediğiniz listeler gösterilir.",
+                 bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=18,pady=(0,8))
+        wrap=tk.Frame(c,bg="white");wrap.pack(fill="both",expand=True,padx=14,pady=(0,14))
+        cols=("id","name","list_type","sheet","added")
+        tv=ttk.Treeview(wrap,columns=cols,show="headings",selectmode="browse",height=18)
+        for key,label,width in [("id","ID",55),("name","Yüklenen Excel Şablonu",300),
+                                ("list_type","Liste Adı",280),("sheet","Çalışma Sayfası",190),
+                                ("added","Eklenme Tarihi",160)]:
+            tv.heading(key,text=label);tv.column(key,width=width,anchor="w")
+        sy=ttk.Scrollbar(wrap,orient="vertical",command=tv.yview)
+        tv.configure(yscrollcommand=sy.set)
+        tv.pack(side="left",fill="both",expand=True);sy.pack(side="right",fill="y")
+        self.list_template_tree=tv
+        def refresh_templates(*_):
+            tv.delete(*tv.get_children())
+            for item in self.db.rows("SELECT * FROM templates ORDER BY list_type,name,id DESC"):
+                tv.insert("","end",values=(item["id"],item["name"],item["list_type"],
+                                           item["sheet_name"],item["created_at"]))
+        def open_selected(_event=None):
+            selected=tv.selection()
+            if not selected:return messagebox.showinfo("Liste seçin","Önce yüklediğiniz şablonlardan birini seçin.")
+            values=tv.item(selected[0],"values")
+            template_id=int(values[0])
+            chosen=self.db.rows("SELECT * FROM templates WHERE id=?",(template_id,))
+            if not chosen:return messagebox.showerror("Şablon bulunamadı","Seçilen şablon artık depoda bulunmuyor.")
+            case_id=mp.get(var.get())
+            if not case_id:return messagebox.showinfo("Dosya seçin","Önce çalışacağınız iade dosyasını seçin.")
+            if self.dirty and not self.save_current_grid():return
+            self.open_template_list(chosen[0]["list_type"],case_id,chosen[0])
+        ttk.Button(c,text="Seçili Listeyi Aç",command=open_selected,style="Accent.TButton").pack(anchor="e",padx=18,pady=(0,12))
+        tv.bind("<Double-1>",open_selected)
+        refresh_templates()
+        if not tv.get_children():
+            tk.Label(c,text="Henüz Excel şablonu yüklenmemiş. Önce Şablon Deposundan liste şablonlarınızı ekleyin.",
+                     bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=18,pady=10)
 
     def open_template_list(self,list_type,case_id,template):
         """Open the selected official workbook's actual columns in an editable in-app grid."""

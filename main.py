@@ -861,7 +861,7 @@ class KdvApp(tk.Tk):
             return messagebox.showerror("Eksik paket","Excel şablonu için openpyxl kurulu değil.")
         templates=self.db.rows("SELECT * FROM templates ORDER BY list_type,name,id DESC")
         if not templates:
-            return messagebox.showinfo("Şablon bulunamadı","Önce hedef liste için resmî Excel şablonunu yükleyip alan eşleştirmesini kaydedin.")
+            return messagebox.showinfo("Şablon bulunamadı","Önce hedef liste için Excel şablonunu yükleyin. Sütun eşleştirmesi istenmez.")
         win=tk.Toplevel(self);win.title("PDF / XML Faturalarından Şablonlu Liste");win.geometry("760x390")
         win.transient(self);win.grab_set()
         tk.Label(win,text="İade dosyası",bg="white",font=("Segoe UI",9,"bold")).pack(anchor="w",padx=18,pady=(18,4))
@@ -885,7 +885,7 @@ class KdvApp(tk.Tk):
             try:
                 cfg=json.loads(template["mapping_json"] or "{}");mapping=cfg.get("mapping",cfg)
                 if not mapping:
-                    return messagebox.showwarning("Eşleştirme eksik","Önce şablon sütun eşleştirmelerini tamamlayın.",parent=win)
+                    return messagebox.showwarning("Eşleştirme eksik","Şablon başlıkları otomatik tanınır; eşleştirme ekranı kullanılmaz.",parent=win)
             except Exception as ex:
                 return messagebox.showerror("Şablon ayarı okunamadı",str(ex),parent=win)
             paths=filedialog.askopenfilenames(parent=win,title="Aktarılacak PDF / XML faturaları",
@@ -1380,40 +1380,6 @@ class KdvApp(tk.Tk):
             messagebox.showerror("Kayıt hatası",f"Değişiklikler kaydedilemedi. Ekran açık bırakıldı.\n{ex}")
             return False
 
-    def _template_mapping_dialog(self, headers, suggested, parent=None):
-        win=tk.Toplevel(parent or self);win.title("Excel Alan Eşleştirmesi");win.geometry("760x610")
-        win.transient(parent or self);win.grab_set()
-        tk.Label(win,text="Resmî Excel sütunlarını programdaki alanlarla eşleştirin. Otomatik öneriler kontrol edilmelidir.",
-                 bg="white",fg=COLORS["text"],wraplength=700,justify="left").pack(fill="x",padx=18,pady=14)
-        body=tk.Frame(win,bg="white");body.pack(fill="both",expand=True,padx=18)
-        canvas=tk.Canvas(body,highlightthickness=0,bg="white");scroll=ttk.Scrollbar(body,orient="vertical",command=canvas.yview)
-        inner=tk.Frame(canvas,bg="white");inner.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0,0),window=inner,anchor="nw");canvas.configure(yscrollcommand=scroll.set)
-        canvas.pack(side="left",fill="both",expand=True);scroll.pack(side="right",fill="y")
-        options=["— Eşleştirme yok —"]+[f"{i+1}: {h or '(boş başlık)'}" for i,h in enumerate(headers)]
-        variables={}
-        from core.template_engine import FIELD_LABELS, validate_mapping
-        for field,label in FIELD_LABELS.items():
-            tk.Label(inner,text=label,bg="white",anchor="w",width=28).grid(row=len(variables),column=0,sticky="w",padx=5,pady=7)
-            var=tk.StringVar()
-            col=suggested.get(field)
-            var.set(options[col] if col and col<len(options) else options[0])
-            ttk.Combobox(inner,textvariable=var,values=options,state="readonly",width=55).grid(row=len(variables),column=1,sticky="ew",padx=5,pady=7)
-            variables[field]=var
-        result={}
-        def accept():
-            raw={}
-            for field,var in variables.items():
-                value=var.get()
-                if value.startswith("—"):continue
-                try:raw[field]=int(value.split(":",1)[0])
-                except Exception:pass
-            try:result.update(validate_mapping(raw,len(headers)))
-            except Exception as ex:return messagebox.showerror("Eşleştirme hatası",str(ex),parent=win)
-            win.destroy()
-        ttk.Button(win,text="Eşleştirmeyi Kaydet",command=accept,style="Accent.TButton").pack(pady=14)
-        win.wait_window()
-        return result
 
     def load_template(self):
         """Register the user workbook as-is; no manual column mapping."""
@@ -1448,7 +1414,7 @@ class KdvApp(tk.Tk):
         bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=14,pady=12)
         ttk.Button(bar,text="＋ Excel Şablonu Ekle",command=self.add_templates_to_depot,style="Accent.TButton").pack(side="left")
         ttk.Button(bar,text="Klasörden Şablonları Tara",command=self.add_template_folder).pack(side="left",padx=6)
-        ttk.Button(bar,text="Seçili Şablonun Alanlarını Düzenle",command=lambda:self.edit_depot_template(tv)).pack(side="left",padx=6)
+        ttk.Button(bar,text="Şablon Bilgisi",command=lambda:self.edit_depot_template(tv)).pack(side="left",padx=6)
         ttk.Button(bar,text="Varsayılan Yap",command=lambda:self.set_depot_template_default(tv)).pack(side="left",padx=6)
         ttk.Button(bar,text="Kaynak Excel'i Aç",command=lambda:self.open_depot_template(tv)).pack(side="left",padx=6)
         cols=("id","list_type","name","sheet","mapped","created","default")
@@ -1460,7 +1426,7 @@ class KdvApp(tk.Tk):
                 except Exception:cfg={};mapping={}
                 active=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{r['list_type']}",))
                 is_default=bool(active and str(active[0]["value"])==str(r["id"]))
-                tv.insert("","end",values=(r["id"],r["list_type"],r["name"],r["sheet_name"],len(mapping),r["created_at"],"EVET" if is_default else ""))
+                tv.insert("","end",values=(r["id"],r["list_type"],r["name"],r["sheet_name"],len([h for h in json.loads(r["headers_json"] or "[]") if h]),r["created_at"],"EVET" if is_default else ""))
         self._refresh_template_depot=refresh
         refresh()
 
@@ -1481,15 +1447,8 @@ class KdvApp(tk.Tk):
     def edit_depot_template(self,tv):
         tid=self._depot_selected(tv)
         if tid is None:return messagebox.showinfo("Seçim","Önce bir şablon seçin.")
-        row=self.db.rows("SELECT * FROM templates WHERE id=?",(tid,))[0]
-        headers=json.loads(row["headers_json"] or "[]")
-        cfg=json.loads(row["mapping_json"] or "{}")
-        mapping=self._template_mapping_dialog(headers,cfg.get("mapping",cfg))
-        if not mapping:return
-        cfg={"header_row":cfg.get("header_row",1),"mapping":mapping}
-        self.db.execute("UPDATE templates SET mapping_json=? WHERE id=?",(json.dumps(cfg,ensure_ascii=False),tid))
-        self.show_template_depot()
-
+        row=self.db.rows("SELECT name,sheet_name FROM templates WHERE id=?",(tid,))
+        if row:messagebox.showinfo("Şablon bilgisi",f"{row[0]['name']}\nSayfa: {row[0]['sheet_name']}\n\nSütun eşleştirmesi kullanıcı tarafından yapılmaz. Şablon başlıkları dışa aktarım sırasında otomatik tanınır.")
     def open_depot_template(self,tv):
         tid=self._depot_selected(tv)
         if tid is None:return messagebox.showinfo("Seçim","Önce bir şablon seçin.")
@@ -1561,7 +1520,7 @@ class KdvApp(tk.Tk):
         cols=("id","name","sheet","header","mapped","created","active")
         tv=ttk.Treeview(win,columns=cols,show="headings",selectmode="browse")
         for col,label,width in [("id","ID",55),("name","Format adı",250),("sheet","Sayfa",150),("header","Başlık satırı",100),
-                                ("mapped","Eşleştirme",110),("created","Eklenme tarihi",170),("active","Varsayılan",100)]:
+                                ("mapped","Başlık Sayısı",110),("created","Eklenme tarihi",170),("active","Varsayılan",100)]:
             tv.heading(col,text=label);tv.column(col,width=width,anchor="w")
         tv.pack(fill="both",expand=True,padx=12,pady=4)
         def refresh():
@@ -1583,18 +1542,6 @@ class KdvApp(tk.Tk):
             self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (f"active_template:{self.current_list_type}",str(tid)))
             refresh();messagebox.showinfo("Varsayılan format","Seçilen format bu liste için varsayılan yapıldı.",parent=win)
-        def edit_mapping():
-            tid=selected()
-            if tid is None:return messagebox.showinfo("Seçim","Önce bir format seçin.",parent=win)
-            row=self.db.rows("SELECT * FROM templates WHERE id=?",(tid,))[0]
-            headers=json.loads(row["headers_json"] or "[]")
-            try:cfg=json.loads(row["mapping_json"] or "{}")
-            except Exception:cfg={}
-            old=cfg.get("mapping",cfg);mapping=self._template_mapping_dialog(headers,old,win)
-            if not mapping:return
-            cfg={"header_row":cfg.get("header_row",1),"mapping":mapping}
-            self.db.execute("UPDATE templates SET mapping_json=? WHERE id=?",(json.dumps(cfg,ensure_ascii=False),tid))
-            refresh()
         def open_source():
             tid=selected()
             if tid is None:return
@@ -1605,7 +1552,7 @@ class KdvApp(tk.Tk):
             except Exception as ex:messagebox.showerror("Açılamadı",str(ex),parent=win)
         buttons=tk.Frame(win,bg="white");buttons.pack(fill="x",padx=12,pady=12)
         ttk.Button(buttons,text="Varsayılan Yap",command=make_default,style="Accent.TButton").pack(side="left")
-        ttk.Button(buttons,text="Alan Eşleştirmesini Düzenle",command=edit_mapping).pack(side="left",padx=6)
+        
         ttk.Button(buttons,text="Kaynak Excel'i Aç",command=open_source).pack(side="left",padx=6)
         ttk.Button(buttons,text="Kapat",command=win.destroy).pack(side="right")
         refresh()
@@ -1614,7 +1561,7 @@ class KdvApp(tk.Tk):
         if not self.save_current_grid():return
         if load_workbook is None:return messagebox.showerror("Eksik paket","openpyxl kurulu değil.")
         templates=self.db.rows("SELECT * FROM templates WHERE list_type=? ORDER BY id DESC",(self.current_list_type,))
-        if not templates:return messagebox.showinfo("Format gerekli","Önce ilgili listenin resmî Excel formatını yükleyip alan eşleştirmesini tanımlayın.")
+        if not templates:return messagebox.showinfo("Format gerekli","Önce ilgili listenin Excel formatını yükleyin. Sütun eşleştirmesi kullanıcıdan istenmez.")
         setting=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{self.current_list_type}",))
         template_id=int(setting[0]["value"]) if setting else templates[0]["id"]
         chosen=self.db.rows("SELECT * FROM templates WHERE id=? AND list_type=?",(template_id,self.current_list_type))

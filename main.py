@@ -1515,6 +1515,7 @@ class KdvApp(tk.Tk):
         self._register_template_files(paths)
 
     def _register_template_files(self,paths):
+        """Store supplied workbooks unchanged; only classify them by list type."""
         template_dir=APP_DIR/"Formatlar";template_dir.mkdir(parents=True,exist_ok=True)
         known=[r["name"] for r in self.db.rows("SELECT DISTINCT list_name name FROM refund_definition_lists")]
         choices=list(dict.fromkeys(self.LIST_TYPES+known))
@@ -1530,7 +1531,6 @@ class KdvApp(tk.Tk):
                     if not selected:continue
                     info=next((x for x in inspections if x["sheet"]==selected),None)
                     if info is None:skipped.append(f"{Path(path).name}: sayfa bulunamadı");continue
-                if not info["headers"]:skipped.append(f"{Path(path).name}: başlık satırı bulunamadı");continue
                 pick=tk.Toplevel(self);pick.title("Şablon Liste Türü");pick.geometry("520x180");pick.transient(self);pick.grab_set()
                 tk.Label(pick,text=f"{Path(path).name}\nBu Excel hangi liste türü için kullanılacak?",justify="left").pack(anchor="w",padx=16,pady=14)
                 choice=tk.StringVar(value=choices[0] if choices else "Diğer İade Listeleri")
@@ -1541,25 +1541,19 @@ class KdvApp(tk.Tk):
                 pick.wait_window()
                 list_type=result["value"]
                 if not list_type:continue
-                mapping=suggest_mapping(info["headers"])
-                mapping=self._template_mapping_dialog(info["headers"],mapping,self)
-                if not mapping:continue
                 safe=re.sub(r"[^A-Za-z0-9._-]+","_",Path(path).stem)[:70] or "format"
                 local=template_dir/f"{safe}_{uuid.uuid4().hex[:8]}{Path(path).suffix.lower()}"
                 shutil.copy2(path,local)
                 self.db.execute("INSERT INTO templates(name,list_type,file_path,sheet_name,headers_json,mapping_json,created_at) VALUES(?,?,?,?,?,?,?)",
-                    (Path(path).stem,list_type,str(local),info["sheet"],json.dumps(info["headers"],ensure_ascii=False),
-                     json.dumps({"header_row":info["header_row"],"mapping":mapping},ensure_ascii=False),now_text()))
+                    (Path(path).stem,list_type,str(local),info["sheet"],json.dumps(info["headers"],ensure_ascii=False),json.dumps({"header_row":info["header_row"]},ensure_ascii=False),now_text()))
                 tid=self.db.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-                self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (f"active_template:{list_type}",str(tid)))
+                self.db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(f"active_template:{list_type}",str(tid)))
                 added+=1
             except Exception as ex:skipped.append(f"{Path(path).name}: {ex}")
         self.show_template_depot()
         msg=f"Depoya eklenen şablon: {added}"
         if skipped:msg+="\n\nAtlanan / tamamlanmayan dosyalar:\n"+"\n".join(skipped[:15])
         messagebox.showinfo("Şablon deposu",msg)
-
     def show_template_library(self):
         win=tk.Toplevel(self);win.title("Liste Formatları Kütüphanesi");win.geometry("1050x560");win.transient(self)
         top=tk.Frame(win,bg="white");top.pack(fill="x",padx=12,pady=12)

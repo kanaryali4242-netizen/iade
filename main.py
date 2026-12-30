@@ -775,7 +775,9 @@ class KdvApp(tk.Tk):
         if not mp:return tk.Label(c,text="Önce bir iade dosyası oluşturun.",bg="white").pack(pady=30)
         tk.Label(bar,text="Hedef liste:",bg="white").pack(side="left",padx=(12,3))
         target=tk.StringVar(value="İndirilecek KDV")
-        ttk.Combobox(bar,textvariable=target,values=self.LIST_TYPES,state="readonly",width=28).pack(side="left")
+        configured=[r["list_name"] for r in self.db.rows("SELECT DISTINCT list_name FROM refund_definition_lists ORDER BY list_name")]
+        import_targets=list(dict.fromkeys(self.LIST_TYPES+configured))
+        ttk.Combobox(bar,textvariable=target,values=import_targets,state="readonly",width=34).pack(side="left")
         ttk.Button(bar,text="Klasör Seç ve Tara",command=lambda:self.import_folder(mp[var.get()],target.get())).pack(side="left",padx=6)
         ttk.Button(bar,text="Tek PDF / XML",command=lambda:self.import_files(mp[var.get()],target.get())).pack(side="left")
         ttk.Button(bar,text="Excel Fatura Listesi Al",command=lambda:self.import_invoice_workbook(mp[var.get()],target.get())).pack(side="left",padx=6)

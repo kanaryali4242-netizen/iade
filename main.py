@@ -1246,18 +1246,24 @@ class KdvApp(tk.Tk):
         if grid is None or not grid.winfo_exists():return
         item=grid.focus() or (grid.selection()[0] if grid.selection() else None)
         if not item:return
-        if self._template_cell_outline is None or not self._template_cell_outline.winfo_exists():
-            self._template_cell_outline=tk.Frame(grid,bg="",highlightbackground="#2878bd",highlightthickness=2,bd=0)
+        if self._template_cell_outline is None or not all(w.winfo_exists() for w in self._template_cell_outline):
+            self._template_cell_outline=[tk.Frame(grid,bg="#2878bd",bd=0) for _ in range(4)]
         try:
             worksheet_col=self.template_columns[self._template_active_col][0]
             bbox=grid.bbox(item,f"c{worksheet_col}")
             if not bbox:
-                self._template_cell_outline.place_forget();return
+                for edge in self._template_cell_outline:edge.place_forget()
+                return
             x,y,w,h=bbox
-            self._template_cell_outline.place(x=x,y=y,width=w,height=h)
-            self._template_cell_outline.lift()
+            t,b,l,r=self._template_cell_outline
+            t.place(x=x,y=y,width=w,height=2)
+            b.place(x=x,y=y+h-2,width=w,height=2)
+            l.place(x=x,y=y,width=2,height=h)
+            r.place(x=x+w-2,y=y,width=2,height=h)
+            for edge in self._template_cell_outline:edge.lift()
         except Exception:
-            try:self._template_cell_outline.place_forget()
+            try:
+                for edge in self._template_cell_outline:edge.place_forget()
             except Exception:pass
 
     def template_grid_move(self,event):

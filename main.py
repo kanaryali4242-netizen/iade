@@ -932,8 +932,12 @@ class KdvApp(tk.Tk):
                                 "rate":inv.get("vat_rate",0),"vat":inv.get("vat_amount",0),"payable":inv.get("payable_total",0)}
                         if invoice_id not in seen:
                             seen.add(invoice_id);records.append(record)
-                            self.db.conn.execute("""INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at)
-                                VALUES(?,?,?,?,?)""",(case_id,template["list_type"],json.dumps(record,ensure_ascii=False),invoice_id,now_text()))
+                            already_linked=self.db.conn.execute(
+                                "SELECT id FROM list_rows WHERE case_id=? AND list_type=? AND source_invoice_id=? LIMIT 1",
+                                (case_id,template["list_type"],invoice_id)).fetchone()
+                            if not already_linked:
+                                self.db.conn.execute("""INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at)
+                                    VALUES(?,?,?,?,?)""",(case_id,template["list_type"],json.dumps(record,ensure_ascii=False),invoice_id,now_text()))
                     checks=validate_invoice(inv,pstart,pend)
                     if checks:errors.append(f"{Path(file_path).name}: "+"; ".join(checks))
                 except sqlite3.IntegrityError:

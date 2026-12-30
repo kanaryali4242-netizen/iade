@@ -873,7 +873,7 @@ class KdvApp(tk.Tk):
         labels={f'{t["list_type"]} — {t["name"]} (ID: {t["id"]})':t for t in templates}
         choice=tk.StringVar(value=next(iter(labels)))
         ttk.Combobox(win,textvariable=choice,values=list(labels),state="readonly").pack(fill="x",padx=18)
-        tk.Label(win,text="Birden fazla PDF veya XML seçebilirsiniz. Okunabilen faturalar kaydedilir; eşleştirmesi yapılmış sütunlar seçtiğiniz resmî Excel formatına aktarılır.",
+        tk.Label(win,text="Birden fazla PDF veya XML seçebilirsiniz. Fatura alanları tanımlama sistemiyle okunur; Excel şablon başlıkları otomatik tanınır.",
                  bg="white",fg=COLORS["muted"],wraplength=700,justify="left").pack(anchor="w",padx=18,pady=14)
         def run():
             template=labels.get(choice.get());case_id=case_map.get(case_var.get())
@@ -883,9 +883,7 @@ class KdvApp(tk.Tk):
             if not source.exists():
                 return messagebox.showerror("Şablon bulunamadı","Şablon dosyası yerel kütüphanede bulunamadı. Şablonu yeniden yükleyin.",parent=win)
             try:
-                cfg=json.loads(template["mapping_json"] or "{}");mapping=cfg.get("mapping",cfg)
-                if not mapping:
-                    return messagebox.showwarning("Eşleştirme eksik","Şablon başlıkları otomatik tanınır; eşleştirme ekranı kullanılmaz.",parent=win)
+                cfg=json.loads(template["mapping_json"] or "{}")
             except Exception as ex:
                 return messagebox.showerror("Şablon ayarı okunamadı",str(ex),parent=win)
             paths=filedialog.askopenfilenames(parent=win,title="Aktarılacak PDF / XML faturaları",
@@ -1422,7 +1420,7 @@ class KdvApp(tk.Tk):
         ttk.Button(bar,text="Varsayılan Yap",command=lambda:self.set_depot_template_default(tv)).pack(side="left",padx=6)
         ttk.Button(bar,text="Kaynak Excel'i Aç",command=lambda:self.open_depot_template(tv)).pack(side="left",padx=6)
         cols=("id","list_type","name","sheet","mapped","created","default")
-        tv=self.tree(c,cols,("ID","Liste Türü","Excel Dosyası","Sayfa","Eşleşen Alan","Eklenme Tarihi","Varsayılan"),height=22)
+        tv=self.tree(c,cols,("ID","Liste Türü","Excel Dosyası","Sayfa","Başlık Sayısı","Eklenme Tarihi","Varsayılan"),height=22)
         def refresh():
             tv.delete(*tv.get_children())
             for r in self.db.rows("SELECT * FROM templates ORDER BY list_type,name,id DESC"):
@@ -1532,10 +1530,11 @@ class KdvApp(tk.Tk):
             active=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{self.current_list_type}",))
             active_id=int(active[0]["value"]) if active else None
             for r in self.db.rows("SELECT * FROM templates WHERE list_type=? ORDER BY id DESC",(self.current_list_type,)):
-                try:cfg=json.loads(r["mapping_json"] or "{}");mapping=cfg.get("mapping",cfg)
-                except Exception:cfg={};mapping={}
+                try:cfg=json.loads(r["mapping_json"] or "{}")
+                except Exception:cfg={}
+                header_count=len([h for h in json.loads(r["headers_json"] or "[]") if h])
                 tv.insert("","end",values=(r["id"],r["name"],r["sheet_name"],cfg.get("header_row",1),
-                    len(mapping),r["created_at"],"Evet" if r["id"]==active_id else ""))
+                    header_count,r["created_at"],"Evet" if r["id"]==active_id else ""))
         def selected():
             sel=tv.selection()
             if not sel:return None

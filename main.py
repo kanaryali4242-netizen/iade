@@ -993,8 +993,11 @@ class KdvApp(tk.Tk):
         ttk.Button(buttons,text="Vazgeç",command=win.destroy).pack(side="right")
 
     def import_files(self,case_id,list_type="İndirilecek KDV"):
-        paths=filedialog.askopenfilenames(title="Fatura dosyalarını seç",filetypes=[("Fatura dosyaları","*.xml *.pdf"),("Tümü","*.*")])
-        if paths:self.process_import(case_id,paths,list_type)
+        paths=filedialog.askopenfilenames(title="PDF / XML faturalarını seçin",filetypes=[("Fatura dosyaları","*.xml *.pdf"),("XML","*.xml"),("PDF","*.pdf"),("Tümü","*.*")])
+        if paths:
+            self.process_import(case_id,paths,list_type)
+            if getattr(self,"template_grid_mode",False) and self.current_case_id==case_id and self.current_list_type==list_type:
+                self.open_list(list_type,case_id)
 
     def import_folder(self,case_id,list_type="İndirilecek KDV"):
         folder=filedialog.askdirectory(title="Faturaların bulunduğu klasörü seç")
@@ -1127,9 +1130,268 @@ class KdvApp(tk.Tk):
             command=lambda:self.show_case_list_requirements(mp[var.get()])).pack(anchor="w",padx=20,pady=8)
         tk.Label(c,text="Liste tablosu, seçimden sonra çalışma alanını kaplayacak şekilde açılır.",bg="white",fg=COLORS["muted"]).pack(anchor="w",padx=20,pady=12)
 
+    def open_template_list(self,list_type,case_id,template):
+        """Open the selected official workbook's actual columns in an editable in-app grid."""
+        if load_workbook is None:
+            return messagebox.showerror("Eksik paket","Excel şablonu için openpyxl kurulu değil.")
+        path=Path(template["file_path"])
+        if not path.is_file():
+            return messagebox.showerror("Şablon bulunamadı",f"Şablon dosyası bulunamadı:\n{path}")
+        try:
+            wb=load_workbook(path,read_only=True,data_only=False)
+            if template["sheet_name"] not in wb.sheetnames:
+                wb.close()
+                return messagebox.showerror("Sayfa bulunamadı","Seçilen şablonun çalışma sayfası bulunamadı.")
+            ws=wb[template["sheet_name"]]
+            cfg=json.loads(template["mapping_json"] or "{}")
+            header_row=int(cfg.get("header_row",4))
+            raw_headers=[ws.cell(header_row,col).value for col in range(1,ws.max_column+1)]
+            columns=[(i+1,clean_text(h)) for i,h in enumerate(raw_headers) if clean_text(h)]
+            wb.close()
+            if not columns:
+                return messagebox.showerror("Başlık bulunamadı","Şablonun başlık satırında sütun bulunamadı.")
+        except Exception as ex:
+            return messagebox.showerror("Şablon açılamadı",str(ex))
+        self.current_case_id=case_id
+        self.current_list_type=list_type
+        self.active_template_id=int(template["id"])
+        self.template_path=str(path)
+        self.template_sheet_name=template["sheet_name"]
+        self.template_header_row=header_row
+        self.template_columns=columns
+        self.template_grid_mode=True
+        c=self.page(list_type,f"Seçili Excel şablonu: {template['name']}  •  Şablon sütunları uygulama içinde açıldı; dışa aktarımda asıl dosyanın biçimi korunur.")
+        if c is None:return
+        bar=tk.Frame(c,bg="white");bar.pack(fill="x",padx=12,pady=9)
+        ttk.Button(bar,text="＋ Satır Ekle",command=self.add_template_grid_row).pack(side="left")
+        ttk.Button(bar,text="Satırı Sil",command=self.delete_template_grid_row).pack(side="left",padx=5)
+        ttk.Button(bar,text="Kaydet",command=self.save_template_grid,style="Accent.TButton").pack(side="left",padx=5)
+        ttk.Button(bar,text="PDF / XML Aktar",command=lambda:self.import_files(case_id,list_type)).pack(side="left",padx=5)
+        ttk.Button(bar,text="Excel'e Aktar",command=self.export_list).pack(side="left",padx=5)
+        ttk.Button(bar,text="Şablon Deposu",command=self.show_template_depot).pack(side="left",padx=5)
+        hint=tk.Label(c,text="Bir hücreyi seçip Enter'a basarak yazmaya başlayın. Enter ile bir alt satırdaki aynı hücreye geçersiniz. Ctrl+C / Ctrl+V kopyalama-yapıştırma desteklenir.",bg="white",fg=COLORS["muted"],anchor="w")
+        hint.pack(fill="x",padx=16,pady=(0,6))
+        wrap=tk.Frame(c,bg="white");wrap.pack(fill="both",expand=True,padx=10,pady=4)
+        tree_cols=("__rowid",)+tuple(f"c{col}" for col,_ in columns)
+        self.template_grid=ttk.Treeview(wrap,columns=tree_cols,show="headings",selectmode="extended")
+        self.template_grid.heading("__rowid",text="ID")
+        self.template_grid.column("__rowid",width=0,stretch=False)
+        for col,header in columns:
+            key=f"c{col}"
+            self.template_grid.heading(key,text=header)
+            self.template_grid.column(key,width=max(125,min(260,len(header)*8+30)),minwidth=90,anchor="w")
+        self.template_grid["displaycolumns"]=tuple(f"c{col}" for col,_ in columns)
+        sy=ttk.Scrollbar(wrap,orient="vertical",command=self.template_grid.yview)
+        sx=ttk.Scrollbar(wrap,orient="horizontal",command=self.template_grid.xview)
+        self.template_grid.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
+        self.template_grid.grid(row=0,column=0,sticky="nsew");sy.grid(row=0,column=1,sticky="ns");sx.grid(row=1,column=0,sticky="ew")
+        wrap.rowconfigure(0,weight=1);wrap.columnconfigure(0,weight=1)
+        self.template_grid.bind("<Button-1>",self.template_grid_click,add="+")
+        self.template_grid.bind("<Return>",self.template_grid_begin_edit)
+        self.template_grid.bind("<Double-1>",self.template_grid_begin_edit)
+        self.template_grid.bind("<Control-c>",self.template_grid_copy)
+        self.template_grid.bind("<Control-v>",self.template_grid_paste)
+        self.template_grid.bind("<Delete>",self.template_grid_clear)
+        self.template_grid.bind("<Control-s>",lambda e:(self.save_template_grid(),"break"))
+        self._template_active_col=0
+        self._template_editor=None
+        self._template_all_items=[]
+        self._template_mapping=suggest_mapping([h for _,h in columns])
+        # Convert the canonical field mapping from header positions to the visible column index.
+        self._template_field_to_visible={}
+        for field,one_based in self._template_mapping.items():
+            real_col=one_based
+            for visible,(col,_) in enumerate(columns):
+                if col==real_col:self._template_field_to_visible[field]=visible;break
+        rows=self.db.rows("SELECT * FROM list_rows WHERE case_id=? AND list_type=? ORDER BY id",(case_id,list_type))
+        for r in rows:
+            data=json.loads(r["row_data"] or "{}")
+            saved=data.get("__template_values",{}) if isinstance(data.get("__template_values",{}),dict) else {}
+            vals=[str(r["id"])]
+            for col,header in columns:
+                value=saved.get(header,"")
+                if value=="":
+                    for field,visible in self._template_field_to_visible.items():
+                        if columns[visible][0]==col and field in data:
+                            value=data.get(field,"");break
+                vals.append(value if value is not None else "")
+            item=self.template_grid.insert("","end",values=vals,tags=("review",) if r["review_required"] else ())
+            self._template_all_items.append(item)
+        self.template_grid.tag_configure("review",background="#fff0ed")
+        if not rows:
+            for _ in range(3):self.add_template_grid_row()
+        self.dirty=False
+        self.template_grid.focus_set()
+
+    def template_grid_click(self,event):
+        col=self.template_grid.identify_column(event.x)
+        if col and col!="#0":
+            try:self._template_active_col=max(0,int(col[1:])-1)
+            except Exception:pass
+
+    def add_template_grid_row(self):
+        if not getattr(self,"template_grid",None):return
+        vals=[""]*(len(self.template_columns)+1)
+        item=self.template_grid.insert("","end",values=vals)
+        self._template_all_items.append(item)
+        self.template_grid.selection_set(item);self.template_grid.focus(item)
+        self.dirty=True
+        return item
+
+    def delete_template_grid_row(self):
+        selected=self.template_grid.selection()
+        if not selected:return
+        for item in selected:
+            self.template_grid.delete(item)
+            if item in self._template_all_items:self._template_all_items.remove(item)
+        self.dirty=True
+
+    def template_grid_begin_edit(self,event=None):
+        if not self.template_grid:return "break"
+        if self._template_editor is not None:
+            try:self._template_editor.destroy()
+            except Exception:pass
+            self._template_editor=None
+        selected=self.template_grid.selection()
+        if not selected:
+            children=self.template_grid.get_children()
+            if not children:return "break"
+            selected=(children[0],);self.template_grid.selection_set(selected)
+        item=selected[0]
+        col=self.template_grid.identify_column(event.x) if event is not None and hasattr(event,"x") else None
+        if col and col!="#0":
+            try:self._template_active_col=max(0,int(col[1:])-1)
+            except Exception:pass
+        visible_col=self._template_active_col+1
+        tree_col=f"c{self.template_columns[self._template_active_col][0]}"
+        bbox=self.template_grid.bbox(item,tree_col)
+        if not bbox:return "break"
+        x,y,w,h=bbox
+        vals=list(self.template_grid.item(item,"values"))
+        old=vals[visible_col] if visible_col<len(vals) else ""
+        entry=tk.Entry(self.template_grid,font=("Segoe UI",9),relief="solid",bd=1)
+        entry.place(x=x,y=y,width=w,height=h);entry.insert(0,str(old));entry.select_range(0,"end");entry.focus_set()
+        self._template_editor=entry
+        def commit(move_next=False):
+            if not entry.winfo_exists():return
+            vals=list(self.template_grid.item(item,"values"))
+            vals[visible_col]=entry.get()
+            self.template_grid.item(item,values=vals)
+            entry.destroy();self._template_editor=None;self.dirty=True
+            if move_next:
+                children=self.template_grid.get_children()
+                try:index=children.index(item)
+                except ValueError:index=-1
+                if index+1>=len(children):
+                    next_item=self.add_template_grid_row()
+                else:next_item=children[index+1]
+                self.template_grid.selection_set(next_item);self.template_grid.focus(next_item);self.template_grid.see(next_item)
+                self.template_grid.after(40,lambda:self.template_grid_begin_edit())
+        entry.bind("<Return>",lambda e:(commit(True),"break"))
+        entry.bind("<FocusOut>",lambda e:commit(False))
+        entry.bind("<Escape>",lambda e:(entry.destroy(),setattr(self,"_template_editor",None),"break"))
+        entry.bind("<Tab>",lambda e:(commit(False),setattr(self,"_template_active_col",min(self._template_active_col+1,len(self.template_columns)-1)),self.template_grid.after(20,self.template_grid_begin_edit),"break"))
+        entry.bind("<Control-a>",lambda e:(entry.select_range(0,"end"),"break"))
+        return "break"
+
+    def _template_row_to_data(self,values):
+        data={}
+        saved={}
+        for i,(col,header) in enumerate(self.template_columns,1):
+            value=values[i] if i<len(values) else ""
+            saved[header]=value
+        data["__template_values"]=saved
+        for field,visible in self._template_field_to_visible.items():
+            idx=visible+1
+            if idx<len(values):data[field]=values[idx]
+        # Preserve the official series field separately where it exists.
+        for i,(col,header) in enumerate(self.template_columns,1):
+            normalized=re.sub(r"[^a-z0-9]+"," ",header.casefold().replace("ı","i")).strip()
+            if "faturasinin serisi" in normalized or "fatura serisi" in normalized:
+                data["invoice_series"]=values[i] if i<len(values) else ""
+        return data
+
+    def save_template_grid(self):
+        grid=getattr(self,"template_grid",None)
+        if grid is None:return True
+        try:
+            retained=[]
+            with self.db.conn:
+                for item in self._template_all_items:
+                    if not self.template_grid.exists(item):continue
+                    vals=list(self.template_grid.item(item,"values"))
+                    if not any(clean_text(v) for v in vals[1:]):continue
+                    data=self._template_row_to_data(vals)
+                    rid=str(vals[0]).strip()
+                    review=1 if (not clean_text(data.get("invoice_no","")) or not clean_text(data.get("invoice_date","")) or not clean_text(data.get("tax_id",""))) else 0
+                    payload=json.dumps(data,ensure_ascii=False)
+                    if rid.isdigit():
+                        cur=self.db.conn.execute("UPDATE list_rows SET row_data=?,review_required=? WHERE id=? AND case_id=? AND list_type=?",
+                            (payload,review,int(rid),self.current_case_id,self.current_list_type))
+                        if cur.rowcount:retained.append(int(rid));continue
+                    cur=self.db.conn.execute("INSERT INTO list_rows(case_id,list_type,row_data,review_required,created_at) VALUES(?,?,?,?,?)",
+                        (self.current_case_id,self.current_list_type,payload,review,now_text()))
+                    new_id=cur.lastrowid
+                    vals[0]=new_id;self.template_grid.item(item,values=vals);retained.append(new_id)
+                if retained:
+                    marks=",".join("?" for _ in retained)
+                    self.db.conn.execute(f"DELETE FROM list_rows WHERE case_id=? AND list_type=? AND id NOT IN ({marks})",
+                        [self.current_case_id,self.current_list_type,*retained])
+                else:self.db.conn.execute("DELETE FROM list_rows WHERE case_id=? AND list_type=?",(self.current_case_id,self.current_list_type))
+            self.dirty=False
+            self.status.config(text="Şablon listesi kaydedildi  •  "+now_text())
+            return True
+        except Exception as ex:
+            messagebox.showerror("Kayıt hatası",f"Şablon listesi kaydedilemedi:\n{ex}")
+            return False
+
+    def template_grid_copy(self,event=None):
+        selected=self.template_grid.selection()
+        if not selected:return "break"
+        self.clipboard_clear()
+        self.clipboard_append("\n".join("\t".join(str(v) for v in self.template_grid.item(i,"values")[1:]) for i in selected))
+        return "break"
+
+    def template_grid_paste(self,event=None):
+        try:raw=self.clipboard_get()
+        except tk.TclError:return "break"
+        selected=self.template_grid.selection()
+        if not selected:return "break"
+        rows=[line.split("\t") for line in raw.replace("\r","").split("\n") if line]
+        items=self.template_grid.get_children()
+        try:start=items.index(selected[0])
+        except ValueError:start=0
+        self.dirty=True
+        for ri,row in enumerate(rows):
+            pos=start+ri
+            while pos>=len(items):
+                self.add_template_grid_row();items=self.template_grid.get_children()
+            vals=list(self.template_grid.item(items[pos],"values"))
+            for ci,value in enumerate(row):
+                target=self._template_active_col+1+ci
+                if target<len(vals):vals[target]=value
+            self.template_grid.item(items[pos],values=vals)
+        return "break"
+
+    def template_grid_clear(self,event=None):
+        for item in self.template_grid.selection():
+            vals=list(self.template_grid.item(item,"values"))
+            for i in range(1,len(vals)):vals[i]=""
+            self.template_grid.item(item,values=vals)
+        self.dirty=True
+        return "break"
+
     def open_list(self,list_type,case_id=None):
         if case_id:self.current_case_id=case_id
         if not self.current_case_id:return messagebox.showinfo("Dosya seçin","Önce bir iade dosyası seçin.")
+        active=self.db.rows("SELECT value FROM app_settings WHERE key=?",(f"active_template:{list_type}",))
+        if active:
+            tid=int(active[0]["value"])
+            selected=self.db.rows("SELECT * FROM templates WHERE id=? AND list_type=?",(tid,list_type))
+            if selected:
+                if self.dirty and not self.save_current_grid():return
+                return self.open_template_list(list_type,self.current_case_id,selected[0])
+        self.template_grid_mode=False
         self.current_list_type=list_type
         c=self.page(list_type,"Çift tıklayarak hücreyi düzenleyin. İç not alanı resmî Excel çıktısına aktarılmaz.")
         if c is None:return
@@ -1314,6 +1576,8 @@ class KdvApp(tk.Tk):
         entry.bind("<Control-a>",lambda e:(entry.select_range(0,"end"),"break"))
 
     def save_current_grid(self):
+        if getattr(self,"template_grid_mode",False) and getattr(self,"template_grid",None) is not None:
+            return self.save_template_grid()
         grid=getattr(self,"grid",None)
         if grid is None or not self.current_case_id or not self.current_list_type:
             return True

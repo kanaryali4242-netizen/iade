@@ -1052,13 +1052,14 @@ class KdvApp(tk.Tk):
                             idx=mapping.get(field);return vals[idx] if idx is not None and idx<len(vals) else ""
                         no=clean_text(get("invoice_no"));dt=clean_text(get("invoice_date"))
                         if not no and not dt and not any(clean_text(v) for v in vals):continue
-                        if not no:skipped+=1;continue
                         base=float(money(get("base") or 0));rate=float(money(get("rate") or 0))
                         vat=float(money(get("vat") or 0));pay=float(money(get("payable") or 0))
                         seller=clean_text(get("seller"));taxid=normalize_tax_id(get("tax_id"))
                         buyer=clean_text(get("buyer"));buyer_taxid=normalize_tax_id(get("buyer_tax_id"));desc=clean_text(get("description"))
-                        duplicate=self.db.conn.execute("SELECT id FROM invoices WHERE case_id=? AND invoice_no=? AND invoice_date=? AND seller_tax_id=? LIMIT 1",
-                            (case_id,no,normalize_date(dt),taxid)).fetchone()
+                        duplicate=None
+                        if no:
+                            duplicate=self.db.conn.execute("SELECT id FROM invoices WHERE case_id=? AND invoice_no=? AND invoice_date=? AND seller_tax_id=? LIMIT 1",
+                                (case_id,no,normalize_date(dt),taxid)).fetchone()
                         if duplicate:
                             skipped+=1
                             continue
@@ -1067,8 +1068,9 @@ class KdvApp(tk.Tk):
                         row={"invoice_no":no,"invoice_date":normalize_date(dt),"seller":seller,"tax_id":taxid,
                              "buyer":buyer,"buyer_tax_id":buyer_taxid,"description":desc,
                              "base":base,"rate":rate,"vat":vat,"payable":pay}
-                        self.db.conn.execute("INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,created_at) VALUES(?,?,?,?,?)",
-                            (case_id,list_type,json.dumps(row,ensure_ascii=False),cur.lastrowid,now_text()))
+                        review_required=1 if (not no or not dt or not taxid or base<0 or vat<0) else 0
+                        self.db.conn.execute("INSERT INTO list_rows(case_id,list_type,row_data,source_invoice_id,review_required,created_at) VALUES(?,?,?,?,?,?)",
+                            (case_id,list_type,json.dumps(row,ensure_ascii=False),cur.lastrowid,review_required,now_text()))
                         imported+=1
             wb.close()
             messagebox.showinfo("Excel aktarımı",f"Aktarılan: {imported}\nFatura numarası bulunmadığı için atlanan: {skipped}\nAçıklama, matrah veya KDV alanları boşsa kayıtlar yine alınır.")
